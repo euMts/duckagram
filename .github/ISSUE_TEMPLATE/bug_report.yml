@@ -1,0 +1,21 @@
+name: Bug report
+description: Report a problem you can reproduce.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Remove tokens, credentials, personal data, and private configuration from text and attachments. For vulnerabilities, follow the [security policy](https://github.com/euMts/quackdraw/security/policy).
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the revision, browser, or Node.js version if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: Describe what you expected and what happened.
+    validations:
+      required: true

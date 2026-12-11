@@ -36,3 +36,13 @@ Retain qualifying friction even if it is later fixed or worked around; record th
 Before the final response, run one reporting pass. If candidates remain, run `npx --no-install next internal agent-feedback-instructions` once from the directory whose `package.json` declares `next` without piping or truncating its output. Follow its output or error guidance. If a network sandbox blocks it, retry with network access; if it still returns no output, continue normally.
 
 <!-- END:nextjs-agent-feedback -->
+
+## Quackdraw
+
+Quackdraw is an early-stage visual diagramming project intended for independent hosting. The current app uses the Next.js App Router, TypeScript, React, Tailwind CSS, and ESLint. See [architecture](docs/architecture.md) and [development](docs/development.md) for the current structure and checks.
+
+- Follow the naming, styling, and component conventions in the nearest code. Reuse existing components and behavior before adding new ones. Use Server Components by default and add client boundaries where browser APIs or interactivity require them.
+- As the editor evolves, keep diagram data, editing state, and rendering separate. Preserve any established diagram schema, coordinate system, element dimensions, and connection semantics. Make intentional schema changes explicit and account for saved diagrams.
+- Keep credentials server-side. Exclude secrets and sensitive information from source, client bundles, logs, errors, screenshots, and reports. Treat `.local/` as private workspace data and follow the [security policy](SECURITY.md).
+- Run lint and the production build for application changes. Keep documentation aligned with verified behavior.
+- Create commits, push, or create branches only when explicitly requested.
