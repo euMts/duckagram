@@ -1,7 +1,8 @@
 import type { DiagramEdge, DiagramNode, EdgeEndpoint, Point } from "../domain/schema";
 import { distanceBetweenPoints, distanceToSegment, EPSILON, pointAt, resolveAnchor, type Segment } from "./primitives";
+import { protectEndpointRoute } from "./endpoint-detours";
 
-export function resolveEndpoint(ref: EdgeEndpoint, nodes: ReadonlyMap<string, DiagramNode>): { point: Point; outward?: Point } | undefined {
+export function resolveEndpoint(ref: EdgeEndpoint, nodes: ReadonlyMap<string, DiagramNode>): { point: Point; outward?: Point; normal?: Point } | undefined {
   if (ref.kind === "free") return { point: ref.point };
   const node = nodes.get(ref.nodeId);
   const anchor = node && resolveAnchor(node, ref.portId);
@@ -10,7 +11,7 @@ export function resolveEndpoint(ref: EdgeEndpoint, nodes: ReadonlyMap<string, Di
   const outward = Math.abs(normal.x) >= Math.abs(normal.y)
     ? { x: Math.sign(normal.x), y: 0 }
     : { x: 0, y: Math.sign(normal.y) };
-  return { point, outward };
+  return { point, outward, normal };
 }
 
 function appendPoint(points: Point[], point: Point) {
@@ -96,15 +97,25 @@ function routePoints(edge: DiagramEdge, source: NonNullable<ReturnType<typeof re
   return orthogonalPoints([from, ...waypoints, to], true, true);
 }
 
-export function getEdgeSegments(edge: DiagramEdge, nodes: ReadonlyMap<string, DiagramNode>): Segment[] {
+export function resolveEdgeSegments(edge: DiagramEdge, nodes: ReadonlyMap<string, DiagramNode>): Segment[] | undefined {
   const source = resolveEndpoint(edge.source, nodes);
   const target = resolveEndpoint(edge.target, nodes);
-  if (!source || !target) return [];
-  const points = routePoints(edge, source, target);
-  return points.slice(1).flatMap((end, index) => {
+  if (!source || !target) return;
+  const cards = new Set<DiagramNode>();
+  for (const endpoint of [edge.source, edge.target]) {
+    const node = endpoint.kind === "attached" ? nodes.get(endpoint.nodeId) : undefined;
+    if (node) cards.add(node);
+  }
+  const waypoints = edge.route.mode === "manual" && edge.route.kind !== "curved" ? edge.route.waypoints : [];
+  const points = protectEndpointRoute(routePoints(edge, source, target), source, target, [...cards], edge.route.kind === "orthogonal", waypoints);
+  return points?.slice(1).flatMap((end, index) => {
     const start = points[index];
     return distanceBetweenPoints(start, end) > EPSILON ? [{ start, end }] : [];
   });
+}
+
+export function getEdgeSegments(edge: DiagramEdge, nodes: ReadonlyMap<string, DiagramNode>): Segment[] {
+  return resolveEdgeSegments(edge, nodes) ?? [];
 }
 
 export function getEdgeLength(edge: DiagramEdge, nodes: ReadonlyMap<string, DiagramNode>): number {

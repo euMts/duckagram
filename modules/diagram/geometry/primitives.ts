@@ -29,8 +29,8 @@ export function rotateAround(point: Point, center: Point, degrees: number): Poin
   return { x: center.x + rotated.x, y: center.y + rotated.y };
 }
 
-export function getNodeCorners(node: DiagramNode): Point[] {
-  const { left, top, right, bottom } = getUnrotatedBounds(node);
+export function getNodeCorners(node: DiagramNode, clearance = 0): Point[] {
+  const { left, top, right, bottom } = expandBounds(getUnrotatedBounds(node), clearance);
   const center = getNodeCenter(node);
   return [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }]
     .map((point) => rotateAround(point, center, node.rotation ?? 0));
@@ -164,6 +164,19 @@ export function expandBounds(bounds: Bounds, distance: number): Bounds {
     right: bounds.right + distance,
     bottom: bounds.bottom + distance,
   };
+}
+
+export function terminalSegments(segments: Segment[], bounds: Bounds, reversed: boolean): Set<Segment> {
+  const allowed = new Set<Segment>();
+  for (const segment of reversed ? [...segments].reverse() : segments) {
+    const range = segmentInBounds(segment, bounds);
+    if (!range) break;
+    const [enter, leave] = range;
+    if (reversed ? leave < 1 : enter > 0) break;
+    allowed.add(segment);
+    if (reversed ? enter > 0 : leave < 1) break;
+  }
+  return allowed;
 }
 
 export function intersectsNode(segment: Segment, bounds: Bounds, clearance = 0): boolean {

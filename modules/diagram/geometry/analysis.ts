@@ -1,7 +1,7 @@
 import { sameAnchor, type Diagram, type DiagramEdge, type Point } from "../domain/schema";
 import {
   distanceBetweenPoints, EPSILON, expandBounds, getNodeCenter, getUnrotatedBounds,
-  intersectSegments, pointAt, rotateAround, segmentInBounds, type Bounds, type Segment,
+  intersectSegments, pointAt, rotateAround, segmentInBounds, terminalSegments, type Segment,
 } from "./primitives";
 import { getEdgeSegments } from "./routes";
 import { measureRectangles } from "./rectangles";
@@ -108,19 +108,6 @@ function pathsCrossAt(a: Segment[], b: Segment[], point: Point): boolean {
 
 export function findEdgeCrossings(diagram: Diagram): EdgeDiagnostic[] {
   return edgeCrossings(resolveEdges(diagram));
-}
-
-function terminalSegments(segments: Segment[], bounds: Bounds, reversed: boolean): Set<Segment> {
-  const allowed = new Set<Segment>();
-  for (const segment of reversed ? [...segments].reverse() : segments) {
-    const range = segmentInBounds(segment, bounds);
-    if (!range) break;
-    const [enter, leave] = range;
-    if (reversed ? leave < 1 : enter > 0) break;
-    allowed.add(segment);
-    if (reversed ? enter > 0 : leave < 1) break;
-  }
-  return allowed;
 }
 
 export function analyzeDiagram(diagram: Diagram, { clearance = 0 }: { clearance?: number } = {}): Diagnostic[] {
