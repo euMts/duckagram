@@ -1,0 +1,459 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import {
+  Background, ConnectionMode, Controls, PanOnScrollMode, ReactFlow,
+  useKeyPress, useReactFlow, type OnDelete, type OnEdgesChange, type OnNodesChange, type Viewport,
+} from "@xyflow/react";
+import { useStore } from "zustand";
+import { cloneFragment, getFragment, translateFragment, type DiagramFragment } from "../domain/fragments";
+import { createRectangle, type DiagramNode, type Point } from "../domain/schema";
+import { NodeFields } from "./inspector";
+import type { CardGeometry } from "./card-controls";
+import { useConnectionController } from "./connection-controls";
+import { ConnectionDraft, edgeGeometry } from "./connection-path";
+import { ConnectionSelectionOverlay, useEdgeEditing } from "./edge-controls";
+import type { ControlLifecycle, ControlMode, ControlSession } from "./control-session";
+import { edgeTypes, nodeTypes, type FlowEdge, type FlowNode } from "./flow-elements";
+import { adaptEdges } from "./flow-edge-adapter";
+import { useManipulation } from "./manipulation";
+import type { EditorStore } from "./store";
+
+function expandGroupPositions(nodes: DiagramNode[], positions: Map<string, Point>) {
+  const offsets = new Map<string, Point>();
+  for (const node of nodes) {
+    const next = positions.get(node.id);
+    if (node.groupId && next) offsets.set(node.groupId, { x: next.x - node.position.x, y: next.y - node.position.y });
+  }
+  for (const { id, groupId, position } of nodes) {
+    const offset = groupId ? offsets.get(groupId) : undefined;
+    if (offset && !positions.has(id)) positions.set(id, { x: position.x + offset.x, y: position.y + offset.y });
+  }
+}
+
+export function Canvas({ store, pan, toolbar }: {
+  store: EditorStore;
+  pan: boolean;
+  toolbar: ReactNode;
+}) {
+  const diagram = useStore(store, (state) => state.diagram);
+  const preview = useStore(store, (state) => state.preview);
+  const selection = useStore(store, (state) => state.selection);
+  const { dispatch, previewNode, select, selectOnly, undo, redo } = store.getState();
+  const wrapper = useRef<HTMLDivElement>(null);
+  const flow = useReactFlow<FlowNode, FlowEdge>();
+  const toCanvas = flow.screenToFlowPosition;
+  const { duplicate, insert } = useManipulation(store, wrapper, toCanvas);
+  const [controlMode, setControlMode] = useState<ControlMode>();
+  const control = useRef<ControlSession | null>(null);
+  const suppressControlClick = useRef(false);
+  const lifecycle = useMemo<ControlLifecycle>(() => ({
+    begin(session) {
+      if (control.current) return false;
+      control.current = session;
+      setControlMode(session.mode);
+      return true;
+    },
+    end() {
+      control.current = null;
+      suppressControlClick.current = true;
+      setControlMode(undefined);
+    },
+  }), []);
+  const connection = useConnectionController(store, wrapper, toCanvas, flow.getZoom, lifecycle);
+  const { preview: connectionPreview, start: startConnection, update: updateConnection, finish: finishConnection, lost: loseConnection } = connection;
+  const edgeEditor = useEdgeEditing(store, toCanvas, lifecycle);
+  const connector = useMemo(() => ({ start: startConnection, update: updateConnection, finish: finishConnection, lost: loseConnection }),
+    [startConnection, updateConnection, finishConnection, loseConnection]);
+  const target = connectionPreview?.snapped;
+  const targetNodeId = target?.nodeId;
+  const targetPortId = target?.portId;
+  const spacePressed = useKeyPress("Space");
+  const panning = !controlMode && (pan || spacePressed);
+  const [editingId, setEditingId] = useState<string>();
+  const [context, setContext] = useState<{ id: string; point: Point }>();
+  const contextNode = diagram.nodes.find((node) => node.id === context?.id);
+  const rightDrag = useRef<{ pointerId: number; start: Point; viewport: Viewport; nodeId?: string; moved: boolean } | null>(null);
+  const copyDrag = useRef<{ pointerId: number; start: Point; fragment: DiagramFragment; preview?: DiagramFragment } | null>(null);
+  const [ghost, setGhost] = useState<DiagramFragment>();
+
+  useEffect(() => {
+    const canvas = wrapper.current;
+    if (!canvas) return;
+
+    // React Flow consumes viewport gestures. Contain wheel events that reach the
+    // wrapper, including events over the toolbar, controls, and floating menu.
+    function containWheel(event: WheelEvent) {
+      event.stopPropagation();
+      const target = event.target;
+      const canScrollMenu = target instanceof Element && target.closest(".diagram-card-menu") &&
+        !target.closest("input, select") && !event.ctrlKey && !event.metaKey;
+      if (!canScrollMenu) event.preventDefault();
+    }
+
+    canvas.addEventListener("wheel", containWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", containWheel);
+  }, []);
+
+  const openContext = useCallback((id: string, x: number, y: number) => {
+    const bounds = wrapper.current?.getBoundingClientRect();
+    if (!bounds) return;
+    selectOnly([id]);
+    setContext({ id, point: {
+      x: Math.max(8, Math.min(x - bounds.left, bounds.width - 258)),
+      y: Math.max(8, Math.min(y - bounds.top, bounds.height - 350)),
+    } });
+  }, [selectOnly]);
+
+  useEffect(() => {
+    const arrows: Record<string, Point> = {
+      ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
+      ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 },
+    };
+    function handleKey(event: KeyboardEvent) {
+      const target = event.target;
+      if (event.defaultPrevented || !(target instanceof Element)) return;
+      if (event.key === "Escape") {
+        if (control.current) {
+          event.preventDefault();
+          event.stopPropagation();
+          control.current.cancel();
+          return;
+        }
+        if (editingId) return;
+        const selection = store.getState().selection;
+        if (!context && !copyDrag.current && !selection.size) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (copyDrag.current) {
+          copyDrag.current = null;
+          setGhost(undefined);
+        } else if (context) {
+          setContext(undefined);
+          wrapper.current?.focus();
+        } else {
+          selectOnly([]);
+        }
+        return;
+      }
+      if (control.current) return;
+      if (target.closest("input, textarea, select, [contenteditable], [role='dialog']") ||
+          (target !== document.body && !wrapper.current?.contains(target))) return;
+      const state = store.getState();
+      const selectedNodes = state.diagram.nodes.filter(({ id }) => state.selection.has(id));
+      const focusedId = target.closest(".react-flow__node")?.getAttribute("data-id");
+      const selectedNode = state.selection.size === 1 ? selectedNodes[0] : selectedNodes.find(({ id }) => focusedId === id);
+      const direction = arrows[event.key];
+      const modifier = event.metaKey || event.ctrlKey;
+      if (modifier && !event.altKey) {
+        const key = event.key.toLowerCase();
+        if (!["a", "d", "g", "z"].includes(key)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (key === "a") selectOnly([...state.diagram.nodes, ...state.diagram.edges].map(({ id }) => id));
+        if (key === "d") duplicate();
+        if (key === "g") {
+          const ids = selectedNodes.map(({ id }) => id);
+          dispatch(event.shiftKey ? { type: "ungroupNodes", ids } : { type: "groupNodes", ids, groupId: crypto.randomUUID() });
+        }
+        if (key === "z") (event.shiftKey ? redo : undo)();
+        return;
+      }
+      if (direction && event.altKey && !modifier && selectedNodes.length) {
+        event.preventDefault();
+        event.stopPropagation();
+        duplicate(direction);
+        return;
+      }
+      if (panning || target.closest("button, a")) return;
+      if (direction && selectedNodes.length && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        const step = event.shiftKey ? 10 : 1;
+        dispatch({ type: "moveNodes", positions: selectedNodes.map(({ id, position }) => ({
+          id, position: { x: position.x + direction.x * step, y: position.y + direction.y * step },
+        })) });
+      } else if (selectedNode && event.key === "Enter" && !event.repeat) {
+        event.preventDefault();
+        event.stopPropagation();
+        setEditingId(selectedNode.id);
+      } else if (selectedNode && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
+        event.preventDefault();
+        const card = target.closest(".react-flow__node")?.getBoundingClientRect();
+        const bounds = card ?? wrapper.current?.getBoundingClientRect();
+        if (bounds) openContext(selectedNode.id, bounds.left + 16, bounds.top + 16);
+      }
+    }
+    document.addEventListener("keydown", handleKey, true);
+    return () => document.removeEventListener("keydown", handleKey, true);
+  }, [context, dispatch, duplicate, editingId, openContext, panning, redo, selectOnly, store, undo]);
+
+  function saveViewport(viewport: Viewport) {
+    const current = store.getState().diagram.viewport;
+    if (current.x !== viewport.x || current.y !== viewport.y || current.zoom !== viewport.zoom) {
+      dispatch({ type: "updateViewport", viewport });
+    }
+  }
+
+  function startPointer(event: PointerEvent<HTMLDivElement>) {
+    if (control.current) return;
+    suppressControlClick.current = false;
+    if (!(event.target instanceof Element) || event.target.closest(".diagram-card-menu")) return;
+    setContext(undefined);
+    const nodeId = event.target.closest(".react-flow__node")?.getAttribute("data-id") ?? undefined;
+    if (event.button === 0 && event.altKey && !panning && nodeId && !event.target.closest(".nodrag")) {
+      event.preventDefault();
+      event.stopPropagation();
+      const { diagram, selection } = store.getState();
+      const ids = selection.has(nodeId) ? selection : new Set([nodeId]);
+      copyDrag.current = {
+        pointerId: event.pointerId,
+        start: toCanvas({ x: event.clientX, y: event.clientY }),
+        fragment: cloneFragment(getFragment(diagram, ids), diagram, () => crypto.randomUUID()),
+      };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
+    // React Flow handles right-drag on the pane. Its nodes and edges block native pan.
+    if (event.button !== 2 || !event.target.closest(".react-flow__node, .react-flow__edge, .react-flow__nodesselection")) return;
+    event.preventDefault();
+    rightDrag.current = {
+      pointerId: event.pointerId,
+      start: { x: event.clientX, y: event.clientY },
+      viewport: flow.getViewport(),
+      nodeId,
+      moved: false,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function movePointer(event: PointerEvent<HTMLDivElement>) {
+    const copy = copyDrag.current;
+    if (copy?.pointerId === event.pointerId) {
+      const current = toCanvas({ x: event.clientX, y: event.clientY });
+      const delta = { x: current.x - copy.start.x, y: current.y - copy.start.y };
+      if (!copy.preview && Math.hypot(delta.x, delta.y) * flow.getZoom() < 3) return;
+      copy.preview = translateFragment(copy.fragment, delta);
+      setGhost(copy.preview);
+      return;
+    }
+    const drag = rightDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (!drag.moved && Math.hypot(event.clientX - drag.start.x, event.clientY - drag.start.y) < 3) return;
+    drag.moved = true;
+    void flow.setViewport({
+      x: drag.viewport.x + event.clientX - drag.start.x,
+      y: drag.viewport.y + event.clientY - drag.start.y,
+      zoom: drag.viewport.zoom,
+    });
+  }
+
+  function endPointer(event: PointerEvent<HTMLDivElement>) {
+    const copy = copyDrag.current;
+    if (copy?.pointerId === event.pointerId) {
+      copyDrag.current = null;
+      setGhost(undefined);
+      if (copy.preview && event.type === "pointerup") {
+        insert(copy.preview);
+        wrapper.current?.focus();
+      }
+      return;
+    }
+    const drag = rightDrag.current;
+    if (drag?.pointerId !== event.pointerId) return;
+    rightDrag.current = null;
+    if (drag.moved) saveViewport(flow.getViewport());
+    else if (drag.nodeId && event.type === "pointerup") openContext(drag.nodeId, drag.start.x, drag.start.y);
+  }
+
+  const onGeometry = useCallback((id: string, change: CardGeometry | null, commit: boolean) => {
+    if (commit && change) {
+      const current = store.getState().diagram.nodes.find((node) => node.id === id);
+      if (current && change.rotation !== current.rotation) {
+        dispatch({ type: "rotateNode", id, rotation: change.rotation ?? 0 });
+      } else {
+        dispatch({ type: "resizeNode", id, position: change.position, size: change.size });
+      }
+    }
+    previewNode(id, commit ? null : change);
+  }, [dispatch, previewNode, store]);
+
+  const finishEditing = useCallback((id: string, label: string) => {
+    setEditingId(undefined);
+    const node = store.getState().diagram.nodes.find((node) => node.id === id);
+    if (node && node.data.label !== label) dispatch({ type: "updateNode", id, label, style: node.style });
+  }, [dispatch, store]);
+
+  const canvasNodes = useMemo(() => new Map([...diagram.nodes, ...(ghost?.nodes ?? [])].map((node) => {
+    const change = preview.get(node.id);
+    return [node.id, change ? { ...node, ...change, size: change.size ?? node.size } : node];
+  })), [diagram.nodes, ghost, preview]);
+
+  const ghostIds = useMemo(() => new Set(ghost?.nodes.map(({ id }) => id)), [ghost]);
+
+  const cards = useMemo(() => Array.from(canvasNodes.values(), (node): FlowNode => ({
+    id: node.id,
+    type: "rectangle",
+    position: node.position,
+    width: node.size.width,
+    height: node.size.height,
+    className: ghostIds.has(node.id) ? "diagram-copy-preview" : node.groupId ? "diagram-group-card" : undefined,
+    ...(ghostIds.has(node.id) && { selectable: false, draggable: false, connectable: false, focusable: false }),
+    ariaLabel: node.data.label || "Rectangle",
+    data: { node, editing: node.id === editingId, finishEditing, onGeometry, lifecycle, connector, targetPort: node.id === targetNodeId ? targetPortId : undefined },
+    selected: selection.has(node.id),
+  })), [canvasNodes, connector, editingId, finishEditing, ghostIds, lifecycle, onGeometry, selection, targetNodeId, targetPortId]);
+
+  const edgePreview = connectionPreview?.kind === "reconnect" ? connectionPreview.edge : edgeEditor.preview?.edge;
+  const { edges: committedEdges, anchors } = useMemo(() => adaptEdges(
+    [...diagram.edges, ...(ghost?.edges ?? [])],
+    canvasNodes, selection, new Set(ghost?.edges.map(({ id }) => id)),
+  ), [canvasNodes, diagram.edges, ghost, selection]);
+  // Keep the React Flow endpoints mounted while a drag changes the drawn path.
+  const edges = useMemo(() => edgePreview
+    ? committedEdges.map((edge) => edge.id === edgePreview.id ? { ...edge, data: edgeGeometry(edgePreview, canvasNodes) } : edge)
+    : committedEdges, [canvasNodes, committedEdges, edgePreview]);
+  const nodes = useMemo(() => [...cards, ...anchors], [cards, anchors]);
+
+  const onNodesChange: OnNodesChange<FlowNode> = (changes) => {
+    const moved = new Map<string, Point>();
+    const moving = new Map<string, Point>();
+    const selected = [];
+    for (const change of changes) {
+      if (change.type === "select") selected.push(change);
+      if (change.type !== "position" || !change.position || change.dragging === undefined) continue;
+      (change.dragging ? moving : moved).set(change.id, change.position);
+    }
+    const originals = store.getState().diagram.nodes;
+    if (moving.size) {
+      expandGroupPositions(originals, moving);
+      for (const [id, position] of moving) previewNode(id, { position });
+    }
+    if (moved.size) {
+      expandGroupPositions(originals, moved);
+      dispatch({ type: "moveNodes", positions: [...moved].map(([id, position]) => ({ id, position })) });
+      for (const id of moved.keys()) previewNode(id, null);
+    }
+    select(selected);
+  };
+  const onEdgesChange: OnEdgesChange<FlowEdge> = (changes) => select([...changes].filter((change) => change.type === "select"));
+  const onDelete: OnDelete<FlowNode, FlowEdge> = ({ nodes, edges }) => {
+    dispatch({ type: "removeElements", nodeIds: nodes.map(({ id }) => id), edgeIds: edges.map(({ id }) => id) });
+  };
+
+  function addNode() {
+    const bounds = wrapper.current?.getBoundingClientRect();
+    if (!bounds) return;
+    const center = flow.screenToFlowPosition({ x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 });
+    const node = createRectangle(crypto.randomUUID(), { x: Math.round(center.x - 80), y: Math.round(center.y - 40) });
+    while (diagram.nodes.some(({ position }) => Math.abs(position.x - node.position.x) < 16 && Math.abs(position.y - node.position.y) < 16)) {
+      node.position.x += 24;
+      node.position.y += 24;
+    }
+    dispatch({ type: "addNode", node });
+    selectOnly([node.id]);
+  }
+
+  return (
+    <div
+      className="diagram-canvas"
+      data-panning={panning}
+      data-control={controlMode}
+      ref={wrapper}
+      tabIndex={-1}
+      onPointerDownCapture={startPointer}
+      onPointerMove={movePointer}
+      onPointerUp={endPointer}
+      onLostPointerCapture={endPointer}
+      onClickCapture={(event) => {
+        if (suppressControlClick.current && event.detail > 0) {
+          suppressControlClick.current = false;
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
+      onContextMenu={(event) => {
+        if (event.target instanceof Element &&
+            (event.target === event.currentTarget || event.target.closest(".react-flow__renderer"))) event.preventDefault();
+      }}
+    >
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
+        onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
+        onNodeClick={(event, node) => {
+          if (!event.shiftKey && !event.metaKey && !event.ctrlKey) selectOnly([node.id]);
+        }}
+        onNodeDoubleClick={(_, node) => {
+          if (!panning) {
+            selectOnly([node.id]);
+            setEditingId(node.id);
+          }
+        }}
+        onDelete={onDelete}
+        defaultViewport={diagram.viewport}
+        onMoveEnd={(_, viewport) => {
+          if (!rightDrag.current) saveViewport(viewport);
+        }}
+        minZoom={0.15}
+        maxZoom={3}
+        connectionMode={ConnectionMode.Loose}
+        connectOnClick={false}
+        edgesReconnectable={false}
+        panActivationKeyCode={null}
+        panOnDrag={controlMode ? false : panning ? [0, 1, 2] : [1, 2]}
+        panOnScroll={!controlMode}
+        panOnScrollSpeed={1.25}
+        panOnScrollMode={PanOnScrollMode.Free}
+        zoomOnScroll={false}
+        zoomOnPinch={!controlMode}
+        zoomOnDoubleClick={false}
+        zoomActivationKeyCode={controlMode ? null : ["Control", "Meta"]}
+        selectionKeyCode={null}
+        multiSelectionKeyCode={["Shift", "Meta", "Control"]}
+        selectionOnDrag={!panning && !controlMode}
+        paneDragThreshold={3}
+        nodesDraggable={!panning && !controlMode}
+        nodesConnectable={!panning && !editingId && (!controlMode || controlMode === "connect")}
+        deleteKeyCode={controlMode ? null : ["Delete", "Backspace"]}
+      >
+        <Background gap={20} size={1.4} color="#d8dfd8" />
+        {connectionPreview?.kind === "create" && <ConnectionDraft edge={connectionPreview.edge} nodes={canvasNodes} />}
+        {!panning && !editingId && (!controlMode || controlMode === "reconnect" || controlMode === "route") &&
+          diagram.edges.filter(({ id }) => selection.has(id)).map((edge) =>
+            <ConnectionSelectionOverlay key={edge.id} edge={edge} nodes={canvasNodes} controller={edgeEditor} connection={connection} />)}
+        <Controls className="nowheel" showInteractive={false} position="bottom-left" />
+      </ReactFlow>
+
+      {context && contextNode && (
+        <section
+          role="dialog"
+          aria-label="Card properties"
+          className="diagram-card-menu"
+          style={{ left: context.point.x, top: context.point.y }}
+        >
+          <button type="button" className="diagram-card-menu-close" aria-label="Close card properties" onClick={() => setContext(undefined)}>×</button>
+          <NodeFields node={contextNode} dispatch={dispatch} />
+        </section>
+      )}
+
+      {diagram.nodes.length === 0 && diagram.edges.length === 0 && (
+        <div className="diagram-empty">
+          <div className="diagram-empty-icon" aria-hidden="true"><i /><i /></div>
+          <h1>Start with a rectangle</h1>
+          <p>Add shapes, then drag between their ports to connect them.</p>
+          <button className="diagram-primary" onClick={addNode}>Add a rectangle</button>
+        </div>
+      )}
+
+      <div className="diagram-toolbar" aria-label="Canvas tools">
+        <button className="diagram-primary" onClick={addNode}><span aria-hidden="true">＋</span> Rectangle</button>
+        {toolbar}
+        <button disabled={!selection.size} onClick={() => void flow.deleteElements({
+          nodes: nodes.filter(({ selected }) => selected), edges: edges.filter(({ selected }) => selected),
+        })}>Delete</button>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,150 @@
+import type { DiagramNode, Point } from "../domain/schema";
+import {
+  distanceBetweenPoints, EPSILON, expandBounds, getNodeCenter, getNodeCorners, getUnrotatedBounds,
+  rotateAround, segmentInBounds, terminalSegments,
+} from "./primitives";
+
+export const ENDPOINT_CLEARANCE = 12;
+type Terminal = { point: Point; normal?: Point };
+
+function guardFor(node: DiagramNode) {
+  const center = getNodeCenter(node);
+  const bounds = getUnrotatedBounds(node);
+  return {
+    interior: expandBounds(bounds, -EPSILON),
+    clearance: expandBounds(bounds, ENDPOINT_CLEARANCE - EPSILON),
+    corners: getNodeCorners(node, ENDPOINT_CLEARANCE),
+    toLocal: (point: Point) => rotateAround(point, center, -(node.rotation ?? 0)),
+  };
+}
+
+type Guard = ReturnType<typeof guardFor>;
+
+function withinClearance(point: Point, guard: Guard) {
+  const local = guard.toLocal(point);
+  return segmentInBounds({ start: local, end: local }, guard.clearance) !== undefined;
+}
+
+function clearsPort(start: Point, end: Point, leaving?: Terminal, arriving?: Terminal) {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  return (!leaving?.normal || dx * leaving.normal.x + dy * leaving.normal.y > EPSILON) &&
+    (!arriving?.normal || dx * arriving.normal.x + dy * arriving.normal.y < -EPSILON);
+}
+
+function canTravel(start: Point, end: Point, guards: Guard[], leaving?: Terminal, arriving?: Terminal) {
+  if (!clearsPort(start, end, leaving, arriving)) return false;
+  for (const guard of guards) {
+    const segment = { start: guard.toLocal(start), end: guard.toLocal(end) };
+    if (segmentInBounds(segment, guard.interior)) return false;
+    const interval = segmentInBounds(segment, guard.clearance);
+    if (interval && !(leaving && interval[0] === 0) && !(arriving && interval[1] === 1)) return false;
+  }
+  return true;
+}
+
+function awayFromInterior(point: Point, guards: Guard[]) {
+  return guards.every((guard) => {
+    const local = guard.toLocal(point);
+    return !segmentInBounds({ start: local, end: local }, guard.interior);
+  });
+}
+
+function routeIsClear(route: Point[], from: Terminal, to: Terminal, guards: Guard[]) {
+  const segments = route.slice(1).map((end, index) => ({ start: route[index], end }));
+  const first = segments[0];
+  const last = segments.at(-1);
+  if (!first || !last) return awayFromInterior(from.point, guards) && awayFromInterior(to.point, guards);
+  if (!clearsPort(first.start, first.end, from) || !clearsPort(last.start, last.end, undefined, to)) return false;
+  return guards.every((guard) => {
+    const local = segments.map(({ start, end }) => ({ start: guard.toLocal(start), end: guard.toLocal(end) }));
+    const departure = terminalSegments(local, guard.clearance, false);
+    const approach = terminalSegments(local, guard.clearance, true);
+    return local.every((segment) => !segmentInBounds(segment, guard.interior) &&
+      (departure.has(segment) || approach.has(segment) || !segmentInBounds(segment, guard.clearance)));
+  });
+}
+
+function shortestDetour(from: Terminal, to: Terminal, guards: Guard[], orthogonal: boolean): Point[] | undefined {
+  if (distanceBetweenPoints(from.point, to.point) <= EPSILON) {
+    return awayFromInterior(from.point, guards) ? [from.point] : undefined;
+  }
+  if ((!orthogonal || from.point.x === to.point.x || from.point.y === to.point.y) &&
+      canTravel(from.point, to.point, guards, from, to)) return [from.point, to.point];
+
+  const corners = guards.flatMap((guard) => guard.corners);
+  const seeds = [from.point, to.point, ...corners];
+  const candidates = orthogonal
+    ? [...new Set(seeds.map(({ x }) => x))].flatMap((x) => [...new Set(seeds.map(({ y }) => y))].map((y) => ({ x, y })))
+    : corners;
+  const vertices = [from.point, to.point];
+  const seen = new Set(vertices.map(({ x, y }) => `${x},${y}`));
+  for (const point of candidates) {
+    const key = `${point.x},${point.y}`;
+    if (seen.has(key) || guards.some((guard) => withinClearance(point, guard))) continue;
+    seen.add(key);
+    vertices.push(point);
+  }
+
+  const cost = vertices.map(() => Infinity);
+  const hops = vertices.map(() => Infinity);
+  const previous = vertices.map(() => -1);
+  const visited = new Set<number>();
+  cost[0] = 0;
+  hops[0] = 0;
+  while (visited.size < vertices.length) {
+    let next = -1;
+    for (const index of vertices.keys()) {
+      if (visited.has(index) || !Number.isFinite(cost[index])) continue;
+      if (next === -1 || cost[index] < cost[next] - EPSILON ||
+          (Math.abs(cost[index] - cost[next]) <= EPSILON && hops[index] < hops[next])) next = index;
+    }
+    if (next === -1) return;
+    if (next === 1) {
+      const path: Point[] = [];
+      for (let index = next; index !== -1; index = previous[index]) path.push(vertices[index]);
+      return path.reverse();
+    }
+    visited.add(next);
+
+    const start = vertices[next];
+    for (const [index, end] of vertices.entries()) {
+      if (visited.has(index) || (orthogonal && start.x !== end.x && start.y !== end.y)) continue;
+      const distance = cost[next] + distanceBetweenPoints(start, end);
+      const steps = hops[next] + 1;
+      if (distance > cost[index] + EPSILON ||
+          (Math.abs(distance - cost[index]) <= EPSILON && steps >= hops[index])) continue;
+      if (!canTravel(start, end, guards, next === 0 ? from : undefined, index === 1 ? to : undefined)) continue;
+      cost[index] = distance;
+      hops[index] = steps;
+      previous[index] = next;
+    }
+  }
+}
+
+export function protectEndpointRoute(
+  points: Point[],
+  from: Terminal,
+  to: Terminal,
+  nodes: DiagramNode[],
+  orthogonal: boolean,
+  waypoints: Point[],
+): Point[] | undefined {
+  if (!nodes.length) return points;
+  const guards = nodes.map(guardFor);
+  const route = points.filter((point, index) => index === 0 || distanceBetweenPoints(points[index - 1], point) > EPSILON);
+  if (routeIsClear(route, from, to, guards)) return route;
+  if (!awayFromInterior(from.point, guards) || !awayFromInterior(to.point, guards)) return;
+
+  // Keep usable manual waypoints and find the shortest safe route between them.
+  const pins: Terminal[] = [from, ...waypoints
+    .filter((point) => !guards.some((guard) => withinClearance(point, guard)))
+    .map((point) => ({ point })), to];
+  const detour: Point[] = [from.point];
+  for (const [index, end] of pins.slice(1).entries()) {
+    const span = shortestDetour(pins[index], end, guards, orthogonal);
+    if (!span) return;
+    for (const point of span.slice(1)) detour.push(point);
+  }
+  return detour;
+}

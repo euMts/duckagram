@@ -1,0 +1,75 @@
+import { z } from "zod";
+import { clearSmallGroups, expandGroups } from "./groups";
+import { edgeSchema, nodeSchema, type Diagram, type EdgeEndpoint, type Point } from "./schema";
+
+const fragmentSchema = z.strictObject({
+  format: z.literal("duckagram/1"),
+  nodes: z.array(nodeSchema),
+  edges: z.array(edgeSchema),
+});
+export type DiagramFragment = Pick<z.infer<typeof fragmentSchema>, "nodes" | "edges">;
+
+export function getFragment(diagram: Diagram, selection: ReadonlySet<string>): DiagramFragment {
+  const selected = expandGroups(diagram.nodes, selection);
+  return {
+    nodes: diagram.nodes.filter(({ id }) => selected.has(id)),
+    edges: diagram.edges.filter(({ id, source, target }) =>
+      selected.has(id) || (source.kind === "attached" && target.kind === "attached" &&
+        selected.has(source.nodeId) && selected.has(target.nodeId))),
+  };
+}
+
+export function serializeFragment(fragment: DiagramFragment): string {
+  return JSON.stringify({ format: "duckagram/1", ...fragment });
+}
+
+export function parseFragment(text: string): DiagramFragment | undefined {
+  if (!text || new TextEncoder().encode(text).length > 1024 * 1024) return;
+  try {
+    const parsed = fragmentSchema.safeParse(JSON.parse(text));
+    if (!parsed.success) return;
+    const { nodes, edges } = parsed.data;
+    const ids = [...nodes, ...edges].map(({ id }) => id);
+    if (new Set(ids).size !== ids.length) return;
+    return { nodes, edges };
+  } catch {
+    return;
+  }
+}
+
+export function cloneFragment(fragment: DiagramFragment, diagram: Diagram, createId: () => string): DiagramFragment {
+  const nodeIds = new Map(fragment.nodes.map(({ id }) => [id, createId()]));
+  const groupIds = new Map<string, string>();
+  const nodes = clearSmallGroups(fragment.nodes.map((node) => {
+    if (node.groupId && !groupIds.has(node.groupId)) groupIds.set(node.groupId, createId());
+    return { ...node, id: nodeIds.get(node.id)!, groupId: node.groupId ? groupIds.get(node.groupId) : undefined };
+  }));
+  const ports = new Map([...diagram.nodes, ...nodes].map((node) => [node.id, new Set(node.ports.map(({ id }) => id))]));
+  const endpoint = (ref: EdgeEndpoint): EdgeEndpoint =>
+    ref.kind === "attached" ? { ...ref, nodeId: nodeIds.get(ref.nodeId) ?? ref.nodeId } : ref;
+  const valid = (ref: EdgeEndpoint) => ref.kind === "free" || ports.get(ref.nodeId)?.has(ref.portId);
+  const edges = fragment.edges.flatMap((edge) => {
+    const source = endpoint(edge.source);
+    const target = endpoint(edge.target);
+    if (!valid(source) || !valid(target)) return [];
+    return [{ ...edge, id: createId(), source, target }];
+  });
+  return { nodes, edges };
+}
+
+export function translateFragment(fragment: DiagramFragment, { x, y }: Point): DiagramFragment {
+  const translate = (point: Point) => ({ x: point.x + x, y: point.y + y });
+  const endpoint = (ref: EdgeEndpoint): EdgeEndpoint =>
+    ref.kind === "free" ? { ...ref, point: translate(ref.point) } : ref;
+  return {
+    nodes: fragment.nodes.map((node) => ({ ...node, position: translate(node.position) })),
+    edges: fragment.edges.map((edge) => ({
+      ...edge,
+      source: endpoint(edge.source),
+      target: endpoint(edge.target),
+      route: edge.route.mode === "auto" ? edge.route : edge.route.kind === "curved"
+        ? { ...edge.route, control: translate(edge.route.control) }
+        : { ...edge.route, waypoints: edge.route.waypoints.map(translate) },
+    })),
+  };
+}

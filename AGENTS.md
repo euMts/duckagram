@@ -44,5 +44,5 @@ Duckagram is an early-stage visual diagramming project intended for independent 
 - Follow the naming, styling, and component conventions in the nearest code. Reuse existing components and behavior before adding new ones. Use Server Components by default and add client boundaries where browser APIs or interactivity require them.
 - As the editor evolves, keep diagram data, editing state, and rendering separate. Preserve any established diagram schema, coordinate system, element dimensions, and connection semantics. Make intentional schema changes explicit and account for saved diagrams.
 - Keep credentials server-side. Exclude secrets and sensitive information from source, client bundles, logs, errors, screenshots, and reports. Treat `.local/` as private workspace data and follow the [security policy](SECURITY.md).
-- Run lint and the production build for application changes. Keep documentation aligned with verified behavior.
+- Implement the requested change and leave hands-on validation to the project owner. Run automated tests, lint, type checks, production builds, or browser checks only when explicitly requested. Keep documentation aligned with the implemented behavior.
 - Create commits, push, or create branches only when explicitly requested.

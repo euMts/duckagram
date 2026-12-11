@@ -1,14 +1,25 @@
 # Architecture
 
-## Current implementation
+The Next.js App Router redirects `/` to `/app`. The editor page resolves access and loads data at request time. `GET` and `PUT /api/diagrams/[id]` resolve access again, then scope every query to the authenticated owner.
 
-The Next.js App Router owns routing. `app/layout.tsx` defines the root document and metadata and imports `app/globals.css`, which loads Tailwind CSS. `app/page.tsx` serves `/` and currently renders an empty page. `next.config.ts` configures the Turbopack CSS loader and Next.js features. There are no application API routes or Client Components.
+- `modules/auth/server` resolves request identity. A stable local identity is available only when both the environment is development and `AUTH_DISABLED` is exactly `true`. Future authentication can replace the resolver.
+- `modules/diagram/domain` owns the Zod-validated JSON contract and typed edit commands. Commands preserve node and port references, including removing attached edges when a node is deleted.
+- `modules/diagram/geometry` computes anchors, line segments, path lengths, and diagnostics from the domain model. It runs independently of the browser.
+- `modules/diagram/editor` adapts the domain to React Flow, keeps interactivity in a per-editor Zustand store, and emits committed snapshots through a callback. Selection and drag previews stay in memory. `app/app/persisted-editor.tsx` owns the HTTP autosave queue.
+- `modules/diagram/server` uses Mongoose and stores one canonical document per diagram in `diagrams`. A unique owner and initial-slot index makes initialization idempotent. Writes match the owner and expected revision atomically. `schemaVersion` describes the contract, while `revision` tracks saved edits.
 
-The editor is pending. There is no diagram schema, coordinate system, node positioning or sizing model, connection or line representation, persistence, or editing strategy in the current implementation.
+## Geometry
 
-## Design direction for the editor
+Coordinates are in logical canvas units, equivalent to pixels at zoom 1. X grows right and Y grows down. Rectangles store their unrotated top-left position and positive explicit dimensions. An optional clockwise angle in degrees rotates each rectangle around its center. Existing cards without an angle use zero. Port offsets run from 0 to 1 along the local sides, and the port anchors rotate with the rectangle. Coordinates are bounded to ±1 billion and dimensions to 1 billion units.
 
-- Give diagrams a serializable model independent of the rendering layer. Define how nodes store position and dimensions, how connections reference endpoints, and how free lines differ from connections if both are supported.
-- Define the origin, units, and axes when the coordinate system is introduced. Keep stored diagram coordinates independent of viewport pan and zoom.
-- Keep transient state such as selection and drag previews separate from persisted diagram data. Use shared, validated editing operations for both UI interactions and any future programmatic access.
-- Give future agents a way to read and modify diagrams through the same model and editing rules used by the editor. Keep provider integrations server-side, with support for different providers, including local models. Keep provider tokens out of browser bundles and prompts out of logs by default. Define how diagram data may be shared before sending it to an external provider.
+In schema version 2, each edge endpoint is either attached to a card port or free at a canvas coordinate. Version 1 endpoints are normalized when a diagram is read and written in the new format on its next save. Reconnecting edits one endpoint of an existing edge without changing its ID or other fields.
+
+Routes can be straight, orthogonal, polyline, or quadratic Bézier. Manual orthogonal and polyline routes store canvas waypoints. Manual curves store one quadratic control point. Rendering and diagnostics share the same resolved segments, including the sampled curve. The viewport, selection, and visual styles have no effect on geometric analysis.
+
+The editor shows virtual route handles without inserting waypoints. It previews endpoint and route drags locally and commits one typed domain command per completed gesture. Free endpoint nodes used by the React Flow adapter stay outside the saved diagram.
+
+Cards can share an optional group ID. Each card belongs to at most one group, and a group needs at least two cards. Group membership does not change canvas coordinates or port references. Undo and redo keep recent diagram snapshots in the editor session and preserve the current viewport.
+
+Shape capabilities declare the minimum dimensions and available controls. The shared resize calculator and anchor resolver operate on domain geometry. The editor's interaction overlays use screen units and divide by zoom to place controls in the canvas. Visual port offsets, drag previews, and gestures stay in the editor. Committing a resize or connection records one domain command in undo history.
+
+Segment intersections distinguish crossings, touches, and overlaps. Diagnostics use canvas distances and treat shared port contacts as permitted. The clearance check expands node bounds on each axis and allows a connection to leave or enter its own port without reporting that terminal contact. Crossing a node's interior still produces a diagnostic. Automatic routing does not avoid obstacles.
