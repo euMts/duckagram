@@ -1,4 +1,4 @@
-> Quackdraw has yet to designate a private contact for code of conduct reports. Please keep incident details and personal information out of public issues.
+> Duckagram has yet to designate a private contact for code of conduct reports. Please keep incident details and personal information out of public issues.
 
 # Contributor Covenant Code of Conduct
 

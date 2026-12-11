@@ -1,6 +1,6 @@
 # Changelog
 
-This file records notable changes to Quackdraw.
+This file records notable changes to Duckagram.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 

@@ -1,10 +1,10 @@
-<h2 align="center"><strong>🦆 quackdraw</strong></h2>
+<h2 align="center"><strong>🦆 duckagram</strong></h2>
 
 <p align="center">Make complexity quack.</p>
 
 <h5 align="center">Open-source diagramming for curious minds.</h5>
 
-Quackdraw is an early-stage project for creating and editing diagrams visually, with self-hosting as a project goal. The current application provides a Next.js project shell with an empty home page. The diagram editor, persistence, authentication, and AI integrations are planned.
+Duckagram is an early-stage project for creating and editing diagrams visually, with self-hosting as a project goal. The current application provides a Next.js project shell with an empty home page. The diagram editor, persistence, authentication, and AI integrations are planned.
 
 ## Stack
 
@@ -39,4 +39,4 @@ docker compose up db -d
 
 ## License
 
-Quackdraw is licensed under the [MIT License](LICENSE).
+Duckagram is licensed under the [MIT License](LICENSE).
