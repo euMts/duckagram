@@ -1,24 +1,26 @@
 # Local development
 
-Use Node.js 22.13 or later in the Node.js 22 release line and npm. This meets the requirements of both Next.js and the ESLint version in the lockfile.
-
-From the repository root:
+Use Node.js 22.13 or later in the Node.js 22 release line and npm. Start MongoDB with Docker Compose or set a MongoDB URI from an existing installation.
 
 ```bash
 npm ci
+cp .env.example .env.local
+docker compose up -d db
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The home page is currently blank. The current app needs no environment variables, database, or sign-in. [`.env.example`](../.env.example) records the configuration baseline.
+Open [http://localhost:3000](http://localhost:3000). `MONGODB_URI` and `AUTH_DISABLED` are server-only. Keep local settings in the ignored `.env.local`.
 
 | Command | Purpose |
 | --- | --- |
 | `npm ci` | Install dependencies from the lockfile |
-| `npm run dev` | Start the Next.js development server with hot reload |
+| `npm run dev` | Run the development server with hot reload |
+| `npm run typecheck` | Generate App Router types and check TypeScript |
 | `npm run lint` | Check the project with ESLint |
-| `npm run build` | Build the application and check TypeScript |
-| `npm start` | Serve the most recent production build locally |
+| `npm test` | Run domain, geometry, and access policy unit tests |
+| `npm run build` | Build the app without connecting to MongoDB |
+| `npm start` | Serve the production build, with editor access denied until real authentication is added |
 
-Use TypeScript for application code and follow the existing App Router and Tailwind conventions. Check the [architecture notes](architecture.md) before changing app structure. Run lint and build before submitting an application change.
+See the [architecture notes](architecture.md) for the domain and editor conventions.
 
-When adding configuration, list each variable and its purpose in `.env.example`. Document whether it is public or server-only and validate required values on the server during initialization. Put local values in an ignored file such as `.env.local`.
+Keep automated tests under `tests/` at the repository root.

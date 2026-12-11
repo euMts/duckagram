@@ -1,14 +1,17 @@
 # Architecture
 
-## Current implementation
+The Next.js App Router redirects `/` to `/app`. The editor page resolves access and loads data at request time. `GET` and `PUT /api/diagrams/[id]` resolve access again, then scope every query to the authenticated owner.
 
-The Next.js App Router owns routing. `app/layout.tsx` defines the root document and metadata and imports `app/globals.css`, which loads Tailwind CSS. `app/page.tsx` serves `/` and currently renders an empty page. `next.config.ts` configures the Turbopack CSS loader and Next.js features. There are no application API routes or Client Components.
+- `modules/auth/server` resolves request identity. A stable local identity is available only when both the environment is development and `AUTH_DISABLED` is exactly `true`. Future authentication can replace the resolver.
+- `modules/diagram/domain` owns the Zod-validated JSON contract and typed edit commands. Commands preserve node and port references, including removing attached edges when a node is deleted.
+- `modules/diagram/geometry` computes anchors, line segments, path lengths, and diagnostics from the domain model. It runs independently of the browser.
+- `modules/diagram/editor` adapts the domain to React Flow, keeps interactivity in a per-editor Zustand store, and emits committed snapshots through a callback. Selection and drag previews stay in memory. `app/app/persisted-editor.tsx` owns the HTTP autosave queue.
+- `modules/diagram/server` uses Mongoose and stores one canonical document per diagram in `diagrams`. A unique owner and initial-slot index makes initialization idempotent. Writes match the owner and expected revision atomically. `schemaVersion` describes the contract, while `revision` tracks saved edits.
 
-The editor is pending. There is no diagram schema, coordinate system, node positioning or sizing model, connection or line representation, persistence, or editing strategy in the current implementation.
+## Geometry
 
-## Design direction for the editor
+Coordinates are in logical canvas units, equivalent to pixels at zoom 1. X grows right and Y grows down. Rectangles use their top-left position, positive explicit dimensions, and ports along their bounds. Port offsets run from 0 to 1, left to right on horizontal sides and top to bottom on vertical sides. Coordinates are bounded to ±1 billion and dimensions to 1 billion units.
 
-- Give diagrams a serializable model independent of the rendering layer. Define how nodes store position and dimensions, how connections reference endpoints, and how free lines differ from connections if both are supported.
-- Define the origin, units, and axes when the coordinate system is introduced. Keep stored diagram coordinates independent of viewport pan and zoom.
-- Keep transient state such as selection and drag previews separate from persisted diagram data. Use shared, validated editing operations for both UI interactions and any future programmatic access.
-- Give future agents a way to read and modify diagrams through the same model and editing rules used by the editor. Keep provider integrations server-side, with support for different providers, including local models. Keep provider tokens out of browser bundles and prompts out of logs by default. Define how diagram data may be shared before sending it to an external provider.
+Edges reference port IDs. Automatic routes are straight or orthogonal. Manual orthogonal routes store absolute waypoints. The resolver joins them to the current anchors with orthogonal terminal segments and simplifies duplicate points and redundant collinear segments. The SVG edge and geometry checks consume those same resolved segments. The viewport, selection, and visual styles have no effect on geometric analysis.
+
+Segment intersections distinguish crossings, touches, and overlaps. Diagnostics use canvas distances and treat shared port contacts as permitted. The clearance check expands node bounds on each axis and allows a connection to leave or enter its own port without reporting that terminal contact. Crossing a node's interior still produces a diagnostic. Automatic routing does not avoid obstacles.

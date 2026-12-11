@@ -1,0 +1,158 @@
+import type { Diagram, DiagramEdge, Point } from "../domain/schema";
+import {
+  distanceBetweenPoints, distanceBetweenRectangles, EPSILON, expandBounds, getNodeBounds,
+  intersectSegments, pointAt, segmentInBounds, type Bounds, type Segment,
+} from "./primitives";
+import { getEdgeSegments } from "./routes";
+
+type NodeDiagnostic = {
+  kind: "node-overlap" | "node-clearance";
+  nodeIds: [string, string];
+  distance: number;
+  clearance: number;
+};
+type EdgeDiagnostic =
+  | { kind: "edge-crossing" | "edge-touch"; edgeIds: [string, string]; point: Point }
+  | { kind: "edge-overlap"; edgeIds: [string, string]; segment: Segment; length: number };
+type EdgeNodeDiagnostic = {
+  kind: "edge-node-intersection" | "edge-node-clearance";
+  nodeId: string;
+  edgeId: string;
+  point: Point;
+  clearance: number;
+};
+export type Diagnostic = NodeDiagnostic | EdgeDiagnostic | EdgeNodeDiagnostic;
+
+function pairs<T>(items: readonly T[], visit: (a: T, b: T) => void) {
+  for (const [index, item] of items.entries()) {
+    for (let next = index + 1; next < items.length; next++) visit(item, items[next]);
+  }
+}
+
+export function findNodeOverlaps(diagram: Diagram, clearance = 0): NodeDiagnostic[] {
+  const diagnostics: NodeDiagnostic[] = [];
+  pairs(diagram.nodes.map((node) => ({ id: node.id, bounds: getNodeBounds(node) })), (a, b) => {
+    const distance = distanceBetweenRectangles(a.bounds, b.bounds);
+    const overlap = Math.min(a.bounds.right, b.bounds.right) - Math.max(a.bounds.left, b.bounds.left) > EPSILON &&
+      Math.min(a.bounds.bottom, b.bounds.bottom) - Math.max(a.bounds.top, b.bounds.top) > EPSILON;
+    if (overlap || distance < clearance) {
+      diagnostics.push({ kind: overlap ? "node-overlap" : "node-clearance", nodeIds: [a.id, b.id], distance, clearance });
+    }
+  });
+  return diagnostics;
+}
+
+function resolveEdges(diagram: Diagram) {
+  const nodes = new Map(diagram.nodes.map((node) => [node.id, node]));
+  return diagram.edges.map((edge) => ({ edge, segments: getEdgeSegments(edge, nodes) }));
+}
+
+function sharedPort(a: DiagramEdge, b: DiagramEdge, sideA: "source" | "target", sideB: "source" | "target") {
+  return a[sideA].nodeId === b[sideB].nodeId && a[sideA].portId === b[sideB].portId;
+}
+
+function edgeCrossings(edges: ReturnType<typeof resolveEdges>): EdgeDiagnostic[] {
+  const diagnostics: EdgeDiagnostic[] = [];
+  pairs(edges, (a, b) => {
+    const edgeIds: [string, string] = [a.edge.id, b.edge.id];
+    const points: Extract<EdgeDiagnostic, { point: Point }>[] = [];
+    a.segments.forEach((segmentA, indexA) => b.segments.forEach((segmentB, indexB) => {
+      const intersection = intersectSegments(segmentA, segmentB);
+      if (!intersection) return;
+      if (intersection.kind === "overlap") {
+        const { segment } = intersection;
+        diagnostics.push({ kind: "edge-overlap", edgeIds, segment, length: distanceBetweenPoints(segment.start, segment.end) });
+        return;
+      }
+      const { point } = intersection;
+      const terminalA = terminalAt(a.segments, indexA, point);
+      const terminalB = terminalAt(b.segments, indexB, point);
+      if (terminalA.some((sideA) => terminalB.some((sideB) => sharedPort(a.edge, b.edge, sideA, sideB)))) return;
+      const kind = intersection.kind === "crossing" || pathsCrossAt(a.segments, b.segments, point)
+        ? "edge-crossing" : "edge-touch";
+      const existing = points.find((item) => distanceBetweenPoints(item.point, point) <= EPSILON);
+      if (existing) {
+        if (kind === "edge-crossing") existing.kind = kind;
+      } else {
+        points.push({ kind, edgeIds, point });
+      }
+    }));
+    diagnostics.push(...points);
+  });
+  return diagnostics;
+}
+
+function terminalAt(segments: Segment[], index: number, point: Point) {
+  const sides: ("source" | "target")[] = [];
+  if (index === 0 && distanceBetweenPoints(point, segments[index].start) <= EPSILON) sides.push("source");
+  if (index === segments.length - 1 && distanceBetweenPoints(point, segments[index].end) <= EPSILON) sides.push("target");
+  return sides;
+}
+
+function pathsCrossAt(a: Segment[], b: Segment[], point: Point): boolean {
+  const angles = (segments: Segment[]) => segments.flatMap((segment) => {
+    const intersection = intersectSegments(segment, { start: point, end: point });
+    if (!intersection) return [];
+    return [segment.start, segment.end].filter((end) => distanceBetweenPoints(end, point) > EPSILON)
+      .map((end) => Math.atan2(end.y - point.y, end.x - point.x));
+  });
+  const raysA = angles(a);
+  const raysB = angles(b);
+  if (raysA.length !== 2 || raysB.length !== 2) return false;
+  const rays = [...raysA.map((angle) => ({ angle, side: "a" })), ...raysB.map((angle) => ({ angle, side: "b" }))]
+    .sort((left, right) => left.angle - right.angle);
+  return rays.every((ray, index) => {
+    const next = rays[(index + 1) % rays.length];
+    return ray.side !== next.side && Math.abs(Math.sin((ray.angle - next.angle) / 2)) > EPSILON;
+  });
+}
+
+export function findEdgeCrossings(diagram: Diagram): EdgeDiagnostic[] {
+  return edgeCrossings(resolveEdges(diagram));
+}
+
+function terminalSegments(segments: Segment[], bounds: Bounds, reversed: boolean): Set<Segment> {
+  const allowed = new Set<Segment>();
+  for (const segment of reversed ? [...segments].reverse() : segments) {
+    const range = segmentInBounds(segment, bounds);
+    if (!range) break;
+    const [enter, leave] = range;
+    if (reversed ? leave < 1 : enter > 0) break;
+    allowed.add(segment);
+    if (reversed ? enter > 0 : leave < 1) break;
+  }
+  return allowed;
+}
+
+export function analyzeDiagram(diagram: Diagram, { clearance = 0 }: { clearance?: number } = {}): Diagnostic[] {
+  clearance = Number.isFinite(clearance) ? Math.max(0, clearance) : 0;
+  const edges = resolveEdges(diagram);
+  const diagnostics: Diagnostic[] = [...findNodeOverlaps(diagram, clearance), ...edgeCrossings(edges)];
+  for (const node of diagram.nodes) {
+    const bounds = getNodeBounds(node);
+    const interior = expandBounds(bounds, -EPSILON);
+    const expanded = expandBounds(bounds, clearance);
+    for (const { edge, segments } of edges) {
+      const source = edge.source.nodeId === node.id;
+      const target = edge.target.nodeId === node.id;
+      const fromSource = source ? terminalSegments(segments, expanded, false) : undefined;
+      const fromTarget = target ? terminalSegments(segments, expanded, true) : undefined;
+      let proximity: EdgeNodeDiagnostic | undefined;
+      let invasion: EdgeNodeDiagnostic | undefined;
+      for (const segment of segments) {
+        const inside = segmentInBounds(segment, interior);
+        if (inside) {
+          invasion = { kind: "edge-node-intersection", nodeId: node.id, edgeId: edge.id, point: pointAt(segment, inside[0]), clearance };
+          break;
+        }
+        const near = segmentInBounds(segment, expanded);
+        if (!proximity && near && !fromSource?.has(segment) && !fromTarget?.has(segment)) {
+          proximity = { kind: "edge-node-clearance", nodeId: node.id, edgeId: edge.id, point: pointAt(segment, near[0]), clearance };
+        }
+      }
+      const diagnostic = invasion ?? proximity;
+      if (diagnostic) diagnostics.push(diagnostic);
+    }
+  }
+  return diagnostics;
+}
