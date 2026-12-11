@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "quackagram",
+  title: "Duckagram",
   description: "Open-source diagramming for curious minds.",
 };
 
