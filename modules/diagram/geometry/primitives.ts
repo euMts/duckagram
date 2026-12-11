@@ -8,22 +8,66 @@ export type SegmentIntersection =
   | { kind: "crossing" | "touch"; point: Point }
   | { kind: "overlap"; segment: Segment };
 
-export function getNodeBounds({ position, size }: DiagramNode): Bounds {
+export function getUnrotatedBounds({ position, size }: DiagramNode): Bounds {
   return { left: position.x, top: position.y, right: position.x + size.width, bottom: position.y + size.height };
 }
 
-export function getPortPosition(node: DiagramNode, portId: string): Point | undefined {
+export function getNodeCenter({ position, size }: DiagramNode): Point {
+  return { x: position.x + size.width / 2, y: position.y + size.height / 2 };
+}
+
+export function rotateVector(point: Point, degrees: number): Point {
+  const radians = degrees * Math.PI / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  return { x: point.x * cos - point.y * sin, y: point.x * sin + point.y * cos };
+}
+
+export function rotateAround(point: Point, center: Point, degrees: number): Point {
+  if (!degrees) return point;
+  const rotated = rotateVector({ x: point.x - center.x, y: point.y - center.y }, degrees);
+  return { x: center.x + rotated.x, y: center.y + rotated.y };
+}
+
+export function getNodeCorners(node: DiagramNode): Point[] {
+  const { left, top, right, bottom } = getUnrotatedBounds(node);
+  const center = getNodeCenter(node);
+  return [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }]
+    .map((point) => rotateAround(point, center, node.rotation ?? 0));
+}
+
+export function getNodeBounds(node: DiagramNode): Bounds {
+  if (!node.rotation) return getUnrotatedBounds(node);
+  const corners = getNodeCorners(node);
+  return {
+    left: Math.min(...corners.map(({ x }) => x)),
+    right: Math.max(...corners.map(({ x }) => x)),
+    top: Math.min(...corners.map(({ y }) => y)),
+    bottom: Math.max(...corners.map(({ y }) => y)),
+  };
+}
+
+const portNormals = {
+  top: { x: 0, y: -1 }, right: { x: 1, y: 0 },
+  bottom: { x: 0, y: 1 }, left: { x: -1, y: 0 },
+};
+
+export function resolveAnchor(node: DiagramNode, portId: string): { point: Point; normal: Point } | undefined {
   const port = node.ports.find(({ id }) => id === portId);
   if (!port) return;
-  const { left, right, top, bottom } = getNodeBounds(node);
+  const { left, right, top, bottom } = getUnrotatedBounds(node);
   const x = left + node.size.width * port.offset;
   const y = top + node.size.height * port.offset;
-  switch (port.side) {
-    case "top": return { x, y: top };
-    case "right": return { x: right, y };
-    case "bottom": return { x, y: bottom };
-    case "left": return { x: left, y };
-  }
+  const point = { top: { x, y: top }, right: { x: right, y }, bottom: { x, y: bottom }, left: { x: left, y } }[port.side];
+  const rotation = node.rotation ?? 0;
+  return {
+    point: rotateAround(point, getNodeCenter(node), rotation),
+    normal: rotateVector(portNormals[port.side], rotation),
+  };
+}
+
+export function getPortPosition(node: DiagramNode, portId: string): Point | undefined {
+  return resolveAnchor(node, portId)?.point;
 }
 
 export function distanceBetweenPoints(a: Point, b: Point): number {
@@ -37,6 +81,11 @@ export function distanceBetweenRectangles(a: Bounds, b: Bounds): number {
   );
 }
 
+export function distanceToNode(point: Point, node: DiagramNode): number {
+  const { x, y } = rotateAround(point, getNodeCenter(node), -(node.rotation ?? 0));
+  return distanceBetweenRectangles(getUnrotatedBounds(node), { left: x, right: x, top: y, bottom: y });
+}
+
 export function pointAt({ start, end }: Segment, t: number): Point {
   return { x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t };
 }
@@ -46,12 +95,12 @@ const dot = (a: Point, b: Point) => a.x * b.x + a.y * b.y;
 const cross = (a: Point, b: Point) => a.x * b.y - a.y * b.x;
 const clamp = (value: number) => Math.max(0, Math.min(1, value));
 
-function pointOnSegment(point: Point, segment: Segment): boolean {
+export function distanceToSegment(point: Point, segment: Segment): number {
   const vector = subtract(segment.end, segment.start);
   const lengthSquared = dot(vector, vector);
-  if (lengthSquared <= EPSILON ** 2) return distanceBetweenPoints(point, segment.start) <= EPSILON;
+  if (lengthSquared <= EPSILON ** 2) return distanceBetweenPoints(point, segment.start);
   const t = clamp(dot(subtract(point, segment.start), vector) / lengthSquared);
-  return distanceBetweenPoints(point, pointAt(segment, t)) <= EPSILON;
+  return distanceBetweenPoints(point, pointAt(segment, t));
 }
 
 export function intersectSegments(a: Segment, b: Segment): SegmentIntersection | undefined {
@@ -59,8 +108,8 @@ export function intersectSegments(a: Segment, b: Segment): SegmentIntersection |
   const s = subtract(b.end, b.start);
   const lengthA = Math.hypot(r.x, r.y);
   const lengthB = Math.hypot(s.x, s.y);
-  if (lengthA <= EPSILON) return pointOnSegment(a.start, b) ? { kind: "touch", point: a.start } : undefined;
-  if (lengthB <= EPSILON) return pointOnSegment(b.start, a) ? { kind: "touch", point: b.start } : undefined;
+  if (lengthA <= EPSILON) return distanceToSegment(a.start, b) <= EPSILON ? { kind: "touch", point: a.start } : undefined;
+  if (lengthB <= EPSILON) return distanceToSegment(b.start, a) <= EPSILON ? { kind: "touch", point: b.start } : undefined;
 
   const difference = subtract(b.start, a.start);
   const denominator = cross(r, s);

@@ -4,12 +4,14 @@ import { randomUUID } from "node:crypto";
 import { connectMongo } from "@/lib/server/mongo";
 import { createDiagram, diagramSchema, type Diagram } from "../domain/schema";
 
-type DiagramRecord = Omit<Diagram, "id"> & {
+type DiagramRecord = Omit<Diagram, "id" | "schemaVersion" | "edges"> & {
   _id: string;
   ownerId: string;
   slot: "initial";
   createdAt: Date;
   updatedAt: Date;
+  schemaVersion: number;
+  edges: unknown[];
 };
 
 const schema = new mongoose.Schema<DiagramRecord>({

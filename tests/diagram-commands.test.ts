@@ -8,12 +8,22 @@ const a = createRectangle("a", { x: 0, y: 0 });
 const b = createRectangle("b", { x: 300, y: 120 });
 const edge: DiagramEdge = {
   id: "edge",
-  source: { nodeId: "a", portId: "right" },
-  target: { nodeId: "b", portId: "left" },
+  source: { kind: "attached", nodeId: "a", portId: "right" },
+  target: { kind: "attached", nodeId: "b", portId: "left" },
   route: { mode: "manual", kind: "orthogonal", waypoints: [{ x: 230, y: 40 }, { x: 230, y: 160 }] },
   style: {},
 };
 const diagram = { ...createDiagram("diagram"), nodes: [a, b], edges: [edge] };
+
+test("accepts old cards without rotation and validates the rotate command", () => {
+  assert(diagramSchema.safeParse(diagram).success);
+  const result = editDiagram(diagram, { type: "rotateNode", id: a.id, rotation: 45 });
+  if (!result.ok) assert.fail(result.message);
+  assert.equal(result.diagram.nodes[0].rotation, 45);
+  assert.deepEqual(result.diagram.nodes[0].position, a.position);
+  assert.deepEqual(result.diagram.edges, [edge]);
+  assert.equal(editDiagram(diagram, { type: "rotateNode", id: a.id, rotation: Infinity }).ok, false);
+});
 
 test("moving an endpoint preserves manual points and resolves orthogonal segments from the new anchor", () => {
   const result = editDiagram(diagram, { type: "moveNodes", positions: [{ id: "a", position: { x: 30, y: 60 } }] });
@@ -41,5 +51,5 @@ test("rejects duplicate IDs, invalid geometry and orphaned connections", () => {
   assert.equal(editDiagram(diagram, { type: "moveNodes", positions: [{ id: a.id, position: { x: Infinity, y: 0 } }] }).ok, false);
   assert.equal(diagramSchema.safeParse({ ...diagram, nodes: [a] }).success, false);
   assert.equal(diagramSchema.safeParse({ ...diagram, nodes: [{ ...a, ports: [...a.ports, a.ports[0]] }, b] }).success, false);
-  assert.equal(diagramSchema.safeParse({ ...diagram, edges: [{ ...edge, target: { nodeId: "b", portId: "missing" } }] }).success, false);
+  assert.equal(diagramSchema.safeParse({ ...diagram, edges: [{ ...edge, target: { kind: "attached", nodeId: "b", portId: "missing" } }] }).success, false);
 });

@@ -1,14 +1,21 @@
-import { diagramSchema, type Diagram, type DiagramEdge, type DiagramNode, type Point, type Size } from "./schema";
+import { diagramSchema, type Diagram, type DiagramEdge, type DiagramNode, type EdgeEndpoint, type EdgeSide, type Point, type Size } from "./schema";
+import { clearSmallGroups, expandGroups } from "./groups";
+import { shapeCapabilities } from "./capabilities";
 
 export type DiagramCommand =
   | { type: "addNode"; node: DiagramNode }
+  | { type: "addElements"; nodes: DiagramNode[]; edges: DiagramEdge[] }
   | { type: "moveNodes"; positions: readonly { id: string; position: Point }[] }
   | { type: "resizeNode"; id: string; size: Size; position?: Point }
+  | { type: "rotateNode"; id: string; rotation: number }
   | { type: "updateNode"; id: string; label: string; style: DiagramNode["style"] }
   | { type: "removeElements"; nodeIds: readonly string[]; edgeIds: readonly string[] }
   | { type: "connectPorts"; edge: DiagramEdge }
-  | { type: "updateEdge"; id: string; route: DiagramEdge["route"]; style: DiagramEdge["style"] }
+  | { type: "reconnectEdge"; id: string; side: EdgeSide; endpoint: EdgeEndpoint }
+  | { type: "updateEdge"; id: string; route: DiagramEdge["route"]; style?: DiagramEdge["style"] }
   | { type: "updateViewport"; viewport: Diagram["viewport"] }
+  | { type: "groupNodes"; ids: readonly string[]; groupId: string }
+  | { type: "ungroupNodes"; ids: readonly string[] }
   | { type: "rename"; name: string };
 
 type CommandResult =
@@ -23,6 +30,10 @@ export function editDiagram(diagram: Diagram, command: DiagramCommand): CommandR
     case "addNode":
       next = { ...diagram, nodes: [...diagram.nodes, command.node] };
       break;
+    case "addElements":
+      if (!command.nodes.length && !command.edges.length) return { ok: true, diagram };
+      next = { ...diagram, nodes: [...diagram.nodes, ...command.nodes], edges: [...diagram.edges, ...command.edges] };
+      break;
     case "moveNodes": {
       const positions = new Map(command.positions.map(({ id, position }) => [id, position]));
       if (command.positions.some(({ id }) => !diagram.nodes.some((node) => node.id === id))) return missing;
@@ -32,14 +43,26 @@ export function editDiagram(diagram: Diagram, command: DiagramCommand): CommandR
       }) };
       break;
     }
-    case "resizeNode":
+    case "resizeNode": {
+      const node = diagram.nodes.find(({ id }) => id === command.id);
+      if (!node) return missing;
+      const { minSize } = shapeCapabilities[node.type];
+      if ((command.size.width !== node.size.width && command.size.width < minSize.width) ||
+          (command.size.height !== node.size.height && command.size.height < minSize.height)) {
+        return { ok: false, code: "invalid-diagram", message: "The card is below its minimum size." };
+      }
+      next = { ...diagram, nodes: diagram.nodes.map((item) => item.id === command.id
+        ? { ...item, size: command.size, position: command.position ?? item.position }
+        : item) };
+      break;
+    }
+    case "rotateNode":
     case "updateNode":
       if (!diagram.nodes.some(({ id }) => id === command.id)) return missing;
       next = { ...diagram, nodes: diagram.nodes.map((node) => {
         if (node.id !== command.id) return node;
-        return command.type === "resizeNode"
-          ? { ...node, size: command.size, position: command.position ?? node.position }
-          : { ...node, data: { ...node.data, label: command.label }, style: command.style };
+        if (command.type === "rotateNode") return { ...node, rotation: command.rotation };
+        return { ...node, data: { ...node.data, label: command.label }, style: command.style };
       }) };
       break;
     case "removeElements": {
@@ -47,23 +70,41 @@ export function editDiagram(diagram: Diagram, command: DiagramCommand): CommandR
       const edges = new Set(command.edgeIds);
       next = {
         ...diagram,
-        nodes: diagram.nodes.filter(({ id }) => !nodes.has(id)),
+        nodes: clearSmallGroups(diagram.nodes.filter(({ id }) => !nodes.has(id))),
         edges: diagram.edges.filter(({ id, source, target }) =>
-          !edges.has(id) && !nodes.has(source.nodeId) && !nodes.has(target.nodeId)),
+          !edges.has(id) && !(source.kind === "attached" && nodes.has(source.nodeId)) &&
+          !(target.kind === "attached" && nodes.has(target.nodeId))),
       };
       break;
     }
     case "connectPorts":
       next = { ...diagram, edges: [...diagram.edges, command.edge] };
       break;
+    case "reconnectEdge":
+      if (!diagram.edges.some(({ id }) => id === command.id)) return missing;
+      next = { ...diagram, edges: diagram.edges.map((edge) =>
+        edge.id === command.id ? { ...edge, [command.side]: command.endpoint } : edge) };
+      break;
     case "updateEdge":
       if (!diagram.edges.some(({ id }) => id === command.id)) return missing;
       next = { ...diagram, edges: diagram.edges.map((edge) =>
-        edge.id === command.id ? { ...edge, route: command.route, style: command.style } : edge) };
+        edge.id === command.id ? { ...edge, route: command.route, style: command.style ?? edge.style } : edge) };
       break;
     case "updateViewport":
       next = { ...diagram, viewport: command.viewport };
       break;
+    case "groupNodes":
+    case "ungroupNodes": {
+      const selected = expandGroups(diagram.nodes, command.ids);
+      const nodes = diagram.nodes.filter(({ id }) => selected.has(id));
+      const groupId = command.type === "groupNodes" ? command.groupId : undefined;
+      if (nodes.length < 2 || nodes.every((node) => node.groupId === groupId)) return { ok: true, diagram };
+      if (groupId && diagram.nodes.some((node) => node.groupId === groupId && !selected.has(node.id))) {
+        return { ok: false, code: "invalid-diagram", message: "This group already exists." };
+      }
+      next = { ...diagram, nodes: diagram.nodes.map((node) => selected.has(node.id) ? { ...node, groupId } : node) };
+      break;
+    }
     case "rename":
       next = { ...diagram, name: command.name };
       break;

@@ -1,8 +1,9 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
+import { shapeCapabilities } from "../domain/capabilities";
 import { analyzeDiagram, type Diagnostic } from "../geometry/analysis";
 import { pointAt } from "../geometry/primitives";
 import { getEdgeLength, getEdgeSegments } from "../geometry/routes";
-import type { Diagram, DiagramEdge, DiagramNode, Point } from "../domain/schema";
+import { DEFAULT_EDGE_STROKE_WIDTH, type Diagram, type DiagramEdge, type DiagramNode, type Point } from "../domain/schema";
 import type { EditorState, EditorStore } from "./store";
 
 type Dispatch = EditorState["dispatch"];
@@ -32,8 +33,9 @@ function NumberField({ label, value, min, max, onChange }: {
   );
 }
 
-function NodeFields({ node, dispatch }: { node: DiagramNode; dispatch: Dispatch }) {
+export function NodeFields({ node, dispatch }: { node: DiagramNode; dispatch: Dispatch }) {
   const { id, data, size, style } = node;
+  const { minSize } = shapeCapabilities[node.type];
   return (
     <>
       <h2>Rectangle</h2>
@@ -52,10 +54,10 @@ function NodeFields({ node, dispatch }: { node: DiagramNode; dispatch: Dispatch 
         })} />
       </label>
       <div className="diagram-fields">
-        <NumberField label="Width" value={size.width} min={0.000001} max={1e9} onChange={(width) => dispatch({ type: "resizeNode", id, size: { ...size, width } })} />
-        <NumberField label="Height" value={size.height} min={0.000001} max={1e9} onChange={(height) => dispatch({ type: "resizeNode", id, size: { ...size, height } })} />
+        <NumberField label="Width" value={size.width} min={minSize.width} max={1e9} onChange={(width) => dispatch({ type: "resizeNode", id, size: { ...size, width } })} />
+        <NumberField label="Height" value={size.height} min={minSize.height} max={1e9} onChange={(height) => dispatch({ type: "resizeNode", id, size: { ...size, height } })} />
       </div>
-      <p className="diagram-muted">Drag the lower-right corner to resize.</p>
+      <NumberField label="Rotation (degrees)" value={node.rotation ?? 0} min={-180} max={180} onChange={(rotation) => dispatch({ type: "rotateNode", id, rotation })} />
     </>
   );
 }
@@ -63,27 +65,32 @@ function NodeFields({ node, dispatch }: { node: DiagramNode; dispatch: Dispatch 
 function EdgeFields({ edge, diagram, dispatch }: { edge: DiagramEdge; diagram: Diagram; dispatch: Dispatch }) {
   const { id, route, style } = edge;
   const nodes = useMemo(() => new Map(diagram.nodes.map((node) => [node.id, node])), [diagram.nodes]);
-  const source = nodes.get(edge.source.nodeId);
-  const target = nodes.get(edge.target.nodeId);
+  const label = (endpoint: DiagramEdge["source"]) => endpoint.kind === "free"
+    ? "Free point"
+    : nodes.get(endpoint.nodeId)?.data.label || "Rectangle";
   const update = (nextRoute = route, nextStyle = style) => dispatch({ type: "updateEdge", id, route: nextRoute, style: nextStyle });
-  const manual = (waypoints: Point[]) => update({ mode: "manual", kind: "orthogonal", waypoints });
-  const routeType = route.mode === "manual" ? "manual" : route.kind;
+  const manual = (waypoints: Point[]) => update({ mode: "manual", kind: route.kind === "polyline" ? "polyline" : "orthogonal", waypoints });
+  const routeType = route.mode === "manual" && route.kind === "orthogonal" ? "manual" : route.kind;
 
   function setRoute(mode: string) {
-    if (mode === "manual") {
-      const segments = getEdgeSegments({ ...edge, route: { mode: "auto", kind: "orthogonal" } }, nodes);
-      manual(segments.length > 1 ? segments.slice(0, -1).map(({ end }) => end) : segments.map((segment) => pointAt(segment, 0.5)));
+    if (mode === "manual" || mode === "polyline") {
+      const kind = mode === "manual" ? "orthogonal" : "polyline";
+      const segments = getEdgeSegments(kind === "orthogonal" ? { ...edge, route: { mode: "auto", kind } } : edge, nodes);
+      const waypoints = route.kind === "curved" && kind === "polyline" && segments.length > 2
+        ? [segments[Math.floor(segments.length / 2)].start]
+        : segments.length > 1 ? segments.slice(0, -1).map(({ end }) => end) : segments.map((segment) => pointAt(segment, 0.5));
+      update({ mode: "manual", kind, waypoints });
     } else {
-      update({ mode: "auto", kind: mode === "straight" ? "straight" : "orthogonal" });
+      update({ mode: "auto", kind: mode === "straight" || mode === "curved" ? mode : "orthogonal" });
     }
   }
 
   function insertWaypoint(index: number) {
-    if (route.mode !== "manual") return;
+    if (route.mode !== "manual" || route.kind === "curved") return;
     const segments = getEdgeSegments(edge, nodes);
     const start = route.waypoints[index - 1] ?? segments[0]?.start;
     const end = route.waypoints[index] ?? segments.at(-1)?.end;
-    const fallback = source?.position ?? { x: 0, y: 0 };
+    const fallback = edge.source.kind === "free" ? edge.source.point : nodes.get(edge.source.nodeId)?.position ?? { x: 0, y: 0 };
     const point = start && end && (start.x !== end.x || start.y !== end.y)
       ? pointAt({ start, end }, 0.5)
       : { x: (start ?? fallback).x + 20, y: (start ?? fallback).y + 20 };
@@ -93,13 +100,15 @@ function EdgeFields({ edge, diagram, dispatch }: { edge: DiagramEdge; diagram: D
   return (
     <>
       <h2>Connection</h2>
-      <p className="diagram-muted">{source?.data.label || "Rectangle"} → {target?.data.label || "Rectangle"}</p>
+      <p className="diagram-muted">{label(edge.source)} → {label(edge.target)}</p>
       <label className="diagram-field">
         Route
         <select value={routeType} onChange={(event) => setRoute(event.target.value)}>
           <option value="orthogonal">Automatic orthogonal</option>
           <option value="straight">Straight line</option>
           <option value="manual">Manual orthogonal</option>
+          <option value="polyline">Polyline</option>
+          <option value="curved">Curved</option>
         </select>
       </label>
       <div className="diagram-fields">
@@ -107,14 +116,17 @@ function EdgeFields({ edge, diagram, dispatch }: { edge: DiagramEdge; diagram: D
           Stroke
           <input type="color" value={style.stroke ?? "#496159"} onChange={(event) => update(route, { ...style, stroke: event.target.value })} />
         </label>
-        <NumberField label="Width" value={style.strokeWidth ?? 2} min={0.1} max={16} onChange={(strokeWidth) => update(route, { ...style, strokeWidth })} />
+        <NumberField label="Width" value={style.strokeWidth ?? DEFAULT_EDGE_STROKE_WIDTH} min={0.1} max={16} onChange={(strokeWidth) => update(route, { ...style, strokeWidth })} />
       </div>
       <label className="diagram-checkbox">
         <input type="checkbox" checked={style.arrowEnd ?? true} onChange={(event) => update(route, { ...style, arrowEnd: event.target.checked })} />
         Arrow at end
       </label>
       <p className="diagram-muted">Length {Number(getEdgeLength(edge, nodes).toFixed(2))} units</p>
-      {route.mode === "manual" && (
+      {route.mode === "manual" && route.kind === "curved" && (
+        <button onClick={() => setRoute("curved")}>Reset curve</button>
+      )}
+      {route.mode === "manual" && route.kind !== "curved" && (
         <section className="diagram-waypoints">
           <h3>Waypoints</h3>
           <p className="diagram-muted">Coordinates are in canvas units.</p>
@@ -136,7 +148,7 @@ function EdgeFields({ edge, diagram, dispatch }: { edge: DiagramEdge; diagram: D
           ))}
           <div className="diagram-waypoint-actions">
             <button onClick={() => insertWaypoint(route.waypoints.length)}>Add waypoint</button>
-            <button onClick={() => setRoute("orthogonal")}>Reset route</button>
+            <button onClick={() => setRoute(route.kind === "polyline" ? "straight" : "orthogonal")}>Reset route</button>
           </div>
         </section>
       )}

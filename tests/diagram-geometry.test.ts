@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDiagram, createRectangle, type DiagramEdge } from "@/modules/diagram/domain/schema";
 import { analyzeDiagram, findEdgeCrossings, findNodeOverlaps } from "@/modules/diagram/geometry/analysis";
-import { distanceBetweenPoints, distanceBetweenRectangles, getNodeBounds, getPortPosition, intersectSegments, intersectsNode } from "@/modules/diagram/geometry/primitives";
+import { distanceBetweenPoints, distanceBetweenRectangles, EPSILON, getNodeBounds, getPortPosition, intersectSegments, intersectsNode } from "@/modules/diagram/geometry/primitives";
 import { getEdgeLength, getEdgeSegments } from "@/modules/diagram/geometry/routes";
+import { measureRectangles } from "@/modules/diagram/geometry/rectangles";
 
 const line = (x: number, y: number, endX: number, endY: number) => ({ start: { x, y }, end: { x: endX, y: endY } });
 const rectangle = (id: string, x: number, y: number) => ({
@@ -11,7 +12,7 @@ const rectangle = (id: string, x: number, y: number) => ({
   size: { width: 10, height: 10 },
 });
 const edge = (id: string, start: string, startPort: string, end: string, endPort: string): DiagramEdge => ({
-  id, source: { nodeId: start, portId: startPort }, target: { nodeId: end, portId: endPort },
+  id, source: { kind: "attached", nodeId: start, portId: startPort }, target: { kind: "attached", nodeId: end, portId: endPort },
   route: { mode: "auto", kind: "straight" }, style: {},
 });
 
@@ -44,6 +45,41 @@ test("uses explicit bounds, port offsets, and the distance between rectangle lim
   assert.equal(distanceBetweenRectangles(getNodeBounds(node), getNodeBounds(rectangle("b", 20, 20))), 0);
   assert.equal(intersectsNode(line(9, 16, 21, 16), getNodeBounds(node), 3), false);
   assert.equal(intersectsNode(line(9, 16, 21, 16), getNodeBounds(node), 4), true);
+});
+
+test("rotates bounds and ports around the center and routes from the rotated port", () => {
+  const a = { ...rectangle("a", 0, 0), size: { width: 20, height: 10 }, rotation: 90 };
+  const b = rectangle("b", 40, 25);
+  const bounds = getNodeBounds(a);
+  assert(Math.abs(bounds.left - 5) < EPSILON);
+  assert.equal(bounds.top, -5);
+  assert.equal(bounds.right, 15);
+  assert.equal(bounds.bottom, 15);
+  assert.deepEqual(getPortPosition(a, "right"), { x: 10, y: 15 });
+  const connection: DiagramEdge = {
+    ...edge("rotated", "a", "right", "b", "left"), route: { mode: "auto", kind: "orthogonal" },
+  };
+  const segments = getEdgeSegments(connection, new Map([[a.id, a], [b.id, b]]));
+  assert.deepEqual(segments[0].start, { x: 10, y: 15 });
+  assert.equal(segments[0].end.x, 10);
+  assert(segments[0].end.y > 15);
+  assert(!analyzeDiagram({ ...createDiagram("rotated"), nodes: [a, b], edges: [connection] })
+    .some((item) => "nodeId" in item && item.nodeId === a.id));
+});
+
+test("measures a rotated card instead of its bounding box for overlaps and crossings", () => {
+  const diamond = { ...rectangle("diamond", 0, 0), rotation: 45 };
+  const near = { ...rectangle("near", -2, -2), size: { width: 1, height: 1 } };
+  const top = { ...rectangle("top", -15, -2), size: { width: 1, height: 1 } };
+  const right = { ...rectangle("right", 20, -2), size: { width: 1, height: 1 } };
+  const diagram = {
+    ...createDiagram("rotated"),
+    nodes: [diamond, near, top, right],
+    edges: [edge("across", "top", "right", "right", "left")],
+  };
+  assert.equal(measureRectangles(diamond, near).overlap, false);
+  assert(measureRectangles(diamond, near).distance > 0);
+  assert(analyzeDiagram(diagram).some((item) => item.kind === "edge-node-intersection" && item.nodeId === diamond.id));
 });
 
 test("diagnoses crossing and obstacle invasion, and ignores permitted endpoint contacts", () => {

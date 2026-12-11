@@ -1,9 +1,10 @@
-import type { Diagram, DiagramEdge, Point } from "../domain/schema";
+import { sameAnchor, type Diagram, type DiagramEdge, type Point } from "../domain/schema";
 import {
-  distanceBetweenPoints, distanceBetweenRectangles, EPSILON, expandBounds, getNodeBounds,
-  intersectSegments, pointAt, segmentInBounds, type Bounds, type Segment,
+  distanceBetweenPoints, EPSILON, expandBounds, getNodeCenter, getUnrotatedBounds,
+  intersectSegments, pointAt, rotateAround, segmentInBounds, type Bounds, type Segment,
 } from "./primitives";
 import { getEdgeSegments } from "./routes";
+import { measureRectangles } from "./rectangles";
 
 type NodeDiagnostic = {
   kind: "node-overlap" | "node-clearance";
@@ -31,10 +32,8 @@ function pairs<T>(items: readonly T[], visit: (a: T, b: T) => void) {
 
 export function findNodeOverlaps(diagram: Diagram, clearance = 0): NodeDiagnostic[] {
   const diagnostics: NodeDiagnostic[] = [];
-  pairs(diagram.nodes.map((node) => ({ id: node.id, bounds: getNodeBounds(node) })), (a, b) => {
-    const distance = distanceBetweenRectangles(a.bounds, b.bounds);
-    const overlap = Math.min(a.bounds.right, b.bounds.right) - Math.max(a.bounds.left, b.bounds.left) > EPSILON &&
-      Math.min(a.bounds.bottom, b.bounds.bottom) - Math.max(a.bounds.top, b.bounds.top) > EPSILON;
+  pairs(diagram.nodes, (a, b) => {
+    const { distance, overlap } = measureRectangles(a, b);
     if (overlap || distance < clearance) {
       diagnostics.push({ kind: overlap ? "node-overlap" : "node-clearance", nodeIds: [a.id, b.id], distance, clearance });
     }
@@ -48,7 +47,7 @@ function resolveEdges(diagram: Diagram) {
 }
 
 function sharedPort(a: DiagramEdge, b: DiagramEdge, sideA: "source" | "target", sideB: "source" | "target") {
-  return a[sideA].nodeId === b[sideB].nodeId && a[sideA].portId === b[sideB].portId;
+  return sameAnchor(a[sideA], b[sideB]);
 }
 
 function edgeCrossings(edges: ReturnType<typeof resolveEdges>): EdgeDiagnostic[] {
@@ -129,25 +128,30 @@ export function analyzeDiagram(diagram: Diagram, { clearance = 0 }: { clearance?
   const edges = resolveEdges(diagram);
   const diagnostics: Diagnostic[] = [...findNodeOverlaps(diagram, clearance), ...edgeCrossings(edges)];
   for (const node of diagram.nodes) {
-    const bounds = getNodeBounds(node);
+    const bounds = getUnrotatedBounds(node);
     const interior = expandBounds(bounds, -EPSILON);
-    const expanded = expandBounds(bounds, clearance);
+    const expanded = expandBounds(bounds, clearance + EPSILON);
+    const center = getNodeCenter(node);
+    const toLocal = (point: Point) => rotateAround(point, center, -(node.rotation ?? 0));
     for (const { edge, segments } of edges) {
-      const source = edge.source.nodeId === node.id;
-      const target = edge.target.nodeId === node.id;
-      const fromSource = source ? terminalSegments(segments, expanded, false) : undefined;
-      const fromTarget = target ? terminalSegments(segments, expanded, true) : undefined;
+      const localSegments = node.rotation
+        ? segments.map(({ start, end }) => ({ start: toLocal(start), end: toLocal(end) }))
+        : segments;
+      const source = edge.source.kind === "attached" && edge.source.nodeId === node.id;
+      const target = edge.target.kind === "attached" && edge.target.nodeId === node.id;
+      const fromSource = source ? terminalSegments(localSegments, expanded, false) : undefined;
+      const fromTarget = target ? terminalSegments(localSegments, expanded, true) : undefined;
       let proximity: EdgeNodeDiagnostic | undefined;
       let invasion: EdgeNodeDiagnostic | undefined;
-      for (const segment of segments) {
+      for (const [index, segment] of localSegments.entries()) {
         const inside = segmentInBounds(segment, interior);
         if (inside) {
-          invasion = { kind: "edge-node-intersection", nodeId: node.id, edgeId: edge.id, point: pointAt(segment, inside[0]), clearance };
+          invasion = { kind: "edge-node-intersection", nodeId: node.id, edgeId: edge.id, point: pointAt(segments[index], inside[0]), clearance };
           break;
         }
         const near = segmentInBounds(segment, expanded);
         if (!proximity && near && !fromSource?.has(segment) && !fromTarget?.has(segment)) {
-          proximity = { kind: "edge-node-clearance", nodeId: node.id, edgeId: edge.id, point: pointAt(segment, near[0]), clearance };
+          proximity = { kind: "edge-node-clearance", nodeId: node.id, edgeId: edge.id, point: pointAt(segments[index], near[0]), clearance };
         }
       }
       const diagnostic = invasion ?? proximity;

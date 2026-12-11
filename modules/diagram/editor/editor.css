@@ -10,6 +10,8 @@
   flex-direction: column;
   height: 100dvh;
   min-height: 380px;
+  overflow: hidden;
+  overscroll-behavior: none;
   font-family: system-ui, sans-serif;
   font-size: 14px;
 }
@@ -29,6 +31,17 @@
   background: var(--xy-background-color);
 }
 .diagram-canvas .react-flow { color-scheme: light; }
+.diagram-canvas[data-panning="true"] .react-flow__pane { cursor: grab; }
+.diagram-canvas[data-panning="true"] .react-flow__pane.dragging { cursor: grabbing; }
+.diagram-canvas[data-panning="true"] :is(
+  .react-flow__node,
+  .react-flow__edge,
+  .react-flow__nodesselection,
+  .react-flow__handle,
+  .diagram-port-control,
+  .diagram-resizer,
+  .diagram-rotator
+) { pointer-events: none !important; }
 .diagram-toolbar {
   position: absolute;
   top: 14px;
@@ -78,6 +91,30 @@
 .diagram-empty p { margin: 8px 0 15px; color: var(--muted); }
 
 .diagram-editor .react-flow__node-rectangle { border-radius: 8px; }
+.diagram-node-controls { position: absolute; inset: 0; border-radius: inherit; --selection-blue: #2563eb; }
+.diagram-card-frame { position: absolute; inset: 0; border-radius: inherit; }
+.diagram-editor .react-flow__node.selected { outline: none; }
+.diagram-canvas:not([data-control="connect"], [data-control="reconnect"]) .react-flow__node.selected .diagram-card-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  outline: var(--selection-border-width) solid var(--selection-blue);
+  pointer-events: none;
+}
+.diagram-editor .diagram-group-card.selected .diagram-card-frame::after { outline-style: dashed; }
+.diagram-editor .diagram-copy-preview { opacity: .55; pointer-events: none !important; }
+.diagram-editor .diagram-anchor-sensor { opacity: 0; pointer-events: none !important; }
+.diagram-card-input {
+  min-width: 0;
+  width: 100%;
+  padding: 2px 4px;
+  border: 1px solid #45836a;
+  border-radius: 4px;
+  background: #fffffc;
+  color: #233228;
+  font: inherit;
+  text-align: center;
+}
 .diagram-rectangle {
   background: #f8edc2;
   border: 1px solid #726847;
@@ -102,19 +139,169 @@
   border-radius: 3px;
   background: #fffffcd9;
 }
-.diagram-editor .react-flow__node.selected { outline: 2px solid #45836a; outline-offset: 2px; }
-.diagram-editor .react-flow__handle { width: 11px; height: 11px; background: #fcfcf8; border: 2px solid #45836a; }
-.diagram-editor .react-flow__handle:hover, .diagram-editor .react-flow__handle.valid { background: #45836a; }
-.diagram-editor .react-flow__resize-control.diagram-resizer { border: 1px solid #fff; background: #255540; width: 10px; height: 10px; }
-.diagram-editor .react-flow__edge.selected .react-flow__edge-path { filter: drop-shadow(0 0 2px #45836a); }
-.diagram-waypoint { fill: #fff; stroke: #255540; stroke-width: 2; pointer-events: none; }
+.diagram-selection-overlay { position: absolute; inset: 0; pointer-events: none; }
+.diagram-editor :is(.diagram-resizer, .diagram-rotator, .diagram-port-control) {
+  position: absolute;
+  display: grid;
+  place-content: center;
+  transform: translate(-50%, -50%);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  touch-action: none;
+  pointer-events: auto;
+}
+.diagram-editor .diagram-resizer {
+  z-index: 1;
+  width: var(--resize-hit-area);
+  height: var(--resize-hit-area);
+  border-radius: 0;
+}
+.diagram-editor :is(.diagram-resizer, .diagram-port-control):hover { background: transparent; }
+.diagram-editor .diagram-resize-side:is([data-grip="top"], [data-grip="bottom"]) { width: 100%; }
+.diagram-editor .diagram-resize-side:is([data-grip="left"], [data-grip="right"]) { height: 100%; }
+.diagram-editor .diagram-resize-corner { z-index: 2; }
+.diagram-resize-corner::before {
+  content: "";
+  width: var(--resize-handle-size);
+  height: var(--resize-handle-size);
+  border: var(--selection-border-width) solid var(--selection-blue);
+  border-radius: 50%;
+  background: #fff;
+}
+.diagram-editor .diagram-rotator {
+  z-index: 2;
+  left: 50%;
+  top: calc(-1 * var(--rotation-handle-offset));
+  width: var(--rotation-handle-size);
+  height: var(--rotation-handle-size);
+  border: var(--selection-border-width) solid var(--selection-blue);
+  border-radius: 50%;
+  background: #fffffc;
+  color: var(--selection-blue);
+  font-size: calc(var(--rotation-handle-size) * .65);
+  cursor: grab;
+}
+.diagram-editor .diagram-rotator:active { cursor: grabbing; }
+.diagram-editor .diagram-port-control {
+  z-index: 3;
+  width: var(--connection-hit-area);
+  height: var(--connection-hit-area);
+  border-radius: 50%;
+  cursor: crosshair;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 100ms ease, visibility 0s 150ms;
+}
+.diagram-port-control::before {
+  content: "";
+  width: var(--connection-handle-size);
+  height: var(--connection-handle-size);
+  border: var(--selection-border-width) solid #fff;
+  border-radius: 50%;
+  background: var(--selection-blue);
+}
+.diagram-canvas:not([data-panning="true"], [data-control]) .react-flow__node:is(:hover, .selected) .diagram-port-control {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+.diagram-canvas:is([data-control="connect"], [data-control="reconnect"]) .diagram-port-control {
+  opacity: 0;
+  visibility: visible;
+  pointer-events: none;
+  transition: none;
+}
+.diagram-snap-anchor {
+  position: absolute;
+  z-index: 3;
+  width: var(--connection-handle-size);
+  height: var(--connection-handle-size);
+  transform: translate(-50%, -50%);
+  border: var(--selection-border-width) solid var(--selection-blue);
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 var(--selection-border-width) #2563eb38;
+  pointer-events: none;
+}
+.diagram-canvas:is([data-control="connect"], [data-control="reconnect"], [data-control="route"]) :is(.diagram-resizer, .diagram-rotator) {
+  visibility: hidden;
+}
+.diagram-connection-draft {
+  position: absolute;
+  overflow: visible;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+.diagram-card-menu {
+  position: absolute;
+  z-index: 10;
+  width: min(250px, calc(100% - 16px));
+  max-height: calc(100% - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fffffc;
+  box-shadow: 0 4px 18px #263b2426;
+}
+.diagram-card-menu h2 { margin: 0 32px 10px 0; font-size: 15px; }
+.diagram-card-menu-close { position: absolute; top: 5px; right: 5px; }
+.diagram-editor .diagram-free-anchor { opacity: 0; pointer-events: none !important; }
+.diagram-edge-highlight {
+  fill: none;
+  stroke: #2563eb;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.diagram-canvas .react-flow__viewport-portal { z-index: 2000; pointer-events: none; }
+.diagram-edge-controls { position: absolute; inset: 0; pointer-events: none; }
+.diagram-editor .diagram-edge-grip {
+  position: absolute;
+  display: grid;
+  place-content: center;
+  transform: translate(-50%, -50%);
+  z-index: 2;
+  width: var(--edge-handle-hit-area);
+  height: var(--edge-handle-hit-area);
+  border: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+  pointer-events: auto;
+}
+.diagram-editor .diagram-edge-grip:hover { background: transparent; }
+.diagram-editor .diagram-edge-grip[data-grip-kind="endpoint"] { z-index: 3; }
+.diagram-edge-grip::before {
+  content: "";
+  width: var(--control-point-size);
+  height: var(--control-point-size);
+  border: var(--selection-border-width) solid #fff;
+  border-radius: 50%;
+  background: #2563eb;
+}
+.diagram-edge-grip[data-grip-kind="endpoint"]::before {
+  width: var(--endpoint-handle-size);
+  height: var(--endpoint-handle-size);
+  border-color: #2563eb;
+  background: #fff;
+}
+.diagram-edge-grip[data-grip-kind="segment"]::before { opacity: .7; }
+.diagram-canvas:is([data-control="reconnect"], [data-control="route"]) .diagram-edge-grip { pointer-events: none; }
+.diagram-canvas[data-control="reconnect"] .diagram-edge-grip { opacity: 0; }
+.diagram-edge-grip[data-inactive="true"]:not([data-grip-kind="endpoint"]) { visibility: hidden; }
 .diagram-editor .react-flow__controls { box-shadow: 0 2px 8px #263b2420; }
 .diagram-editor .react-flow__controls button { border-radius: 0; border-bottom: 1px solid var(--line); padding: 4px; }
 
 .diagram-inspector { min-height: 0; border-left: 1px solid var(--line); display: flex; flex-direction: column; }
 .diagram-tabs { display: flex; gap: 6px; padding: 12px; border-bottom: 1px solid var(--line); }
 .diagram-tabs span { margin-left: 3px; font-variant-numeric: tabular-nums; color: var(--muted); }
-.diagram-inspector-content { flex: 1; overflow: auto; padding: 16px; }
+.diagram-inspector-content { flex: 1; overflow: auto; overscroll-behavior: contain; padding: 16px; }
 .diagram-inspector-status { padding: 8px 16px; border-top: 1px solid var(--line); }
 .diagram-inspector h2 { font-size: 16px; font-weight: 700; margin-bottom: 10px; }
 .diagram-inspector h3 { font-size: 14px; font-weight: 700; }
@@ -123,8 +310,8 @@
 .diagram-color input { margin-left: auto; }
 .diagram-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .diagram-field :is(input, select) { width: 100%; }
-.diagram-inspector :is(input:not([type="checkbox"]), select) { border: 1px solid var(--line); border-radius: 6px; min-height: 34px; padding: 5px 7px; background: white; }
-.diagram-inspector input[type="color"] { min-width: 42px; }
+:is(.diagram-inspector, .diagram-card-menu) :is(input:not([type="checkbox"]), select) { border: 1px solid var(--line); border-radius: 6px; min-height: 34px; padding: 5px 7px; background: white; }
+:is(.diagram-inspector, .diagram-card-menu) input[type="color"] { min-width: 42px; }
 .diagram-muted { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .diagram-waypoints { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
 .diagram-waypoint-fields { margin: 8px 0; padding: 0 7px; border: 1px solid var(--line); border-radius: 6px; min-width: 0; }

@@ -10,8 +10,16 @@ The Next.js App Router redirects `/` to `/app`. The editor page resolves access 
 
 ## Geometry
 
-Coordinates are in logical canvas units, equivalent to pixels at zoom 1. X grows right and Y grows down. Rectangles use their top-left position, positive explicit dimensions, and ports along their bounds. Port offsets run from 0 to 1, left to right on horizontal sides and top to bottom on vertical sides. Coordinates are bounded to ±1 billion and dimensions to 1 billion units.
+Coordinates are in logical canvas units, equivalent to pixels at zoom 1. X grows right and Y grows down. Rectangles store their unrotated top-left position and positive explicit dimensions. An optional clockwise angle in degrees rotates each rectangle around its center. Existing cards without an angle use zero. Port offsets run from 0 to 1 along the local sides, and the port anchors rotate with the rectangle. Coordinates are bounded to ±1 billion and dimensions to 1 billion units.
 
-Edges reference port IDs. Automatic routes are straight or orthogonal. Manual orthogonal routes store absolute waypoints. The resolver joins them to the current anchors with orthogonal terminal segments and simplifies duplicate points and redundant collinear segments. The SVG edge and geometry checks consume those same resolved segments. The viewport, selection, and visual styles have no effect on geometric analysis.
+In schema version 2, each edge endpoint is either attached to a card port or free at a canvas coordinate. Version 1 endpoints are normalized when a diagram is read and written in the new format on its next save. Reconnecting edits one endpoint of an existing edge without changing its ID or other fields.
+
+Routes can be straight, orthogonal, polyline, or quadratic Bézier. Manual orthogonal and polyline routes store canvas waypoints. Manual curves store one quadratic control point. Rendering and diagnostics share the same resolved segments, including the sampled curve. The viewport, selection, and visual styles have no effect on geometric analysis.
+
+The editor shows virtual route handles without inserting waypoints. It previews endpoint and route drags locally and commits one typed domain command per completed gesture. Free endpoint nodes used by the React Flow adapter stay outside the saved diagram.
+
+Cards can share an optional group ID. Each card belongs to at most one group, and a group needs at least two cards. Group membership does not change canvas coordinates or port references. Undo and redo keep recent diagram snapshots in the editor session and preserve the current viewport.
+
+Shape capabilities declare the minimum dimensions and available controls. The shared resize calculator and anchor resolver operate on domain geometry. The editor's interaction overlays use screen units and divide by zoom to place controls in the canvas. Visual port offsets, drag previews, and gestures stay in the editor. Committing a resize or connection records one domain command in undo history.
 
 Segment intersections distinguish crossings, touches, and overlaps. Diagnostics use canvas distances and treat shared port contacts as permitted. The clearance check expands node bounds on each axis and allows a connection to leave or enter its own port without reporting that terminal contact. Crossing a node's interior still produces a diagnostic. Automatic routing does not avoid obstacles.
